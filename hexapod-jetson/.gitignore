@@ -1,0 +1,43 @@
+# Build
+build/
+*.o
+*.a
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Travaux tiers MakeYourPet : non redistribues (source amont MIT, cf. README)
+# Conserves en local : reference de portage et firmware a flasher.
+jadx_extracted/
+chica_java/
+chica-servo2040_release.uf2
+
+# Archive du decompile (meme raison que jadx_extracted/)
+jadx_folder.zip
+
+# Config locale d'agent (par machine)
+.claude/
+chica_gait_reconstructed.zip
+# Modèles vision (non versionnés)
+# Les .engine TensorRT ne sont PAS portables : ils sont compilés pour un GPU +
+# une version de TensorRT donnés. Ils se régénèrent (cf. tools/export_yolo.sh).
+models/
+
+# Marqueur pose par scripts/deploy.sh quand le binaire est a jour mais que le
+# robot est en service (restart differe).
+.deploy-restart-pending

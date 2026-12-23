@@ -1,0 +1,166 @@
+/* Client web hexapod — thème calqué sur gui/theme.py (Artemis). */
+
+:root {
+  --bg: #0a1129;
+  --frame: #060c18;
+  --primary: #00d4ff;
+  --green: #4eff8f;
+  --red: #ff4d6d;
+  --yellow: #ffd166;
+  --text: #d6e4ff;
+  --subtext: #7a8bb5;
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+html, body {
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, sans-serif;
+  overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.mono { font-family: ui-monospace, Menlo, Consolas, monospace; }
+
+#stage { position: relative; width: 100%; height: 100%; }
+
+#video,
+#video264 {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000;
+}
+
+/* Canvas d'incrustation : positionné par app.js sur le rectangle
+   réellement affiché de la vidéo (object-fit: contain → letterbox). */
+#overlay { position: absolute; pointer-events: none; }
+
+/* ── HUD ── */
+
+#hud {
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 8px 52px 10px 12px;   /* place pour l'engrenage à droite */
+  padding-top: max(8px, env(safe-area-inset-top));
+  background: linear-gradient(rgba(6, 12, 24, .85), rgba(6, 12, 24, 0));
+  font-size: 14px;
+}
+
+.dot {
+  width: 10px; height: 10px;
+  border-radius: 50%;
+  background: var(--red);
+  flex: none;
+}
+.dot.ok { background: var(--green); }
+
+.val { min-width: 4.5em; }
+.val.warn { color: var(--yellow); }
+.val.crit { color: var(--red); }
+.val.ok   { color: var(--green); }
+
+.badge {
+  border: 1px solid var(--primary);
+  color: var(--primary);
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+}
+.badge.off {
+  opacity: .35;
+  border-color: var(--subtext);
+  color: var(--subtext);
+}
+
+#btn-settings {
+  position: absolute;
+  top: max(6px, env(safe-area-inset-top));
+  right: 10px;
+  width: 36px; height: 36px;
+  background: rgba(6, 12, 24, .7);
+  color: var(--primary);
+  border: 1px solid var(--primary);
+  border-radius: 6px;
+  font-size: 18px;
+  cursor: pointer;
+}
+
+/* ── Bannière d'interruption ── */
+
+#banner {
+  position: absolute;
+  left: 50%; top: 18%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  background: rgba(6, 12, 24, .9);
+  border: 1px solid var(--red);
+  color: var(--red);
+  padding: 8px 18px;
+  border-radius: 6px;
+  font-size: 13px;
+  letter-spacing: 1px;
+  white-space: nowrap;
+}
+#banner button {
+  background: var(--bg);
+  color: var(--primary);
+  border: 1px solid var(--primary);
+  border-radius: 6px;
+  padding: 6px 14px;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  cursor: pointer;
+}
+
+/* ── Panneau réglages ── */
+
+#settings {
+  position: absolute;
+  top: 50%; left: 50%;
+  transform: translate(-50%, -50%);
+  min-width: 270px;
+  background: var(--frame);
+  border: 1px solid var(--primary);
+  border-radius: 10px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+#settings h2 {
+  color: var(--primary);
+  font-size: 14px;
+  text-transform: uppercase;
+  letter-spacing: 2px;
+}
+#settings label { display: flex; gap: 8px; align-items: center; font-size: 14px; }
+#settings input[type="checkbox"] { accent-color: var(--primary); }
+#settings button {
+  background: var(--bg);
+  color: var(--primary);
+  border: 1px solid var(--primary);
+  border-radius: 6px;
+  padding: 8px;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  cursor: pointer;
+}
+#settings #diag { font-size: 11px; color: var(--subtext); }
+
+[hidden] { display: none !important; }

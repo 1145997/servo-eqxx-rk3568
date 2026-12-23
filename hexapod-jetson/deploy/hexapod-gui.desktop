@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Hexapod GUI
+Comment=Interface de controle de l'hexapod MakeYourPet
+Icon=/home/will/Applications/Hexapod/gui/icons/hexapod-spider.jpg
+Exec=/usr/bin/python3 /home/will/Applications/Hexapod/gui/app.py --port 8888
+Terminal=false
+Categories=Application;Utility;
+StartupNotify=true

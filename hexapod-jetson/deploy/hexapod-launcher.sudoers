@@ -1,0 +1,11 @@
+# Bascule wifi maison/terrain depuis le lanceur (scripts/launcher.py).
+# Le service tourne hors session locale : polkit exigerait une authentification
+# interactive pour nmcli — cette regle limite le NOPASSWD aux operations de
+# connexion NetworkManager (up/down/modify des profils).
+will ALL=(root) NOPASSWD: /usr/bin/nmcli connection *
+
+# Relance du demon Argus depuis l'appli (bouton « Relancer la camera »).
+# Quand nvargus-daemon se coince, le pipeline de la GUI ne peut plus creer de
+# session (« Failed to create CaptureSession ») et son watchdog reessaie dans
+# le vide : seul un redemarrage du demon debloque. Limite a CE service.
+will ALL=(root) NOPASSWD: /usr/bin/systemctl restart nvargus-daemon

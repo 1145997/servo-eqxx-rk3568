@@ -1,0 +1,11 @@
+# Règle udev pour Pimoroni Servo2040 (RP2040 USB CDC)
+# Crée un symlink fixe /dev/servo2040 quel que soit le numéro ttyACM assigné
+#
+# VID 2e8a = Raspberry Pi (RP2040)
+# PID 000a = USB CDC serial (firmware applicatif)
+#
+# Installation : sudo cp deploy/99-servo2040.rules /etc/udev/rules.d/
+#                sudo udevadm control --reload-rules
+
+ACTION=="add", SUBSYSTEM=="tty", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="000a", SYMLINK+="servo2040", MODE="0666", TAG+="systemd", ENV{SYSTEMD_WANTS}="hexapod.service"
+ACTION=="remove", SUBSYSTEM=="tty", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="000a", TAG+="systemd"

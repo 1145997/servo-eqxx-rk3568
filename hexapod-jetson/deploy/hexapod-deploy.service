@@ -1,0 +1,28 @@
+[Unit]
+Description=Hexapod deploy webhook (GitHub push -> git pull)
+Documentation=file:///home/will/Applications/Hexapod/PLAN_DEPORT_VIDEO.md
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=will
+Group=will
+WorkingDirectory=/home/will/Applications/Hexapod
+
+# Secret partage avec GitHub. Fichier en perms 600, hors du depot.
+EnvironmentFile=/home/will/.config/hexapod-webhook.env
+
+ExecStart=/usr/bin/python3 /home/will/Applications/Hexapod/scripts/webhook.py
+
+# Contrairement a la GUI, ce service DOIT se relever tout seul : c'est le seul
+# chemin de deploiement, et personne n'est devant la Jetson pour le relancer.
+Restart=on-failure
+RestartSec=5
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=hexapod-deploy
+
+[Install]
+WantedBy=multi-user.target

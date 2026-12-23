@@ -1,0 +1,14 @@
+# Autorise le deploiement automatique a redemarrer le moteur C++ apres une
+# recompilation. scripts/deploy.sh tourne sous l'utilisateur `will` (via
+# hexapod-deploy.service) et n'a donc pas les droits de systemctl.
+#
+# Portee volontairement minimale : des commandes exactes, sur DEUX services.
+# Le `status` de deploy.sh n'est pas ici — il n'a pas besoin de privileges.
+#
+# hexapod-launcher : redemarre automatiquement quand scripts/launcher.py
+# change. C'est un service SEPARE de celui qui execute deploy.sh (contrairement
+# au webhook, qui se tuerait lui-meme en plein deploiement).
+#
+# Installe par deploy/install.sh dans /etc/sudoers.d/hexapod-deploy (mode 440),
+# apres validation par `visudo -c`.
+will ALL=(root) NOPASSWD: /usr/bin/systemctl restart hexapod.service, /usr/bin/systemctl restart hexapod-launcher.service

@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Servo 2040 手动校准</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/joystick.js" defer></script>
+  <script src="/app.js" defer></script>
+  <script src="/vision.js" defer></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="page-header">
+      <div>
+        <p class="device-name">Servo 2040</p>
+        <h1>舵机手动校准</h1>
+      </div>
+      <a id="export" class="button primary" href="/api/export" aria-disabled="true">导出上位机配置</a>
+    </header>
+
+    <section class="connection card" aria-label="串口连接与停机">
+      <div class="serial-actions">
+        <label for="port">串口</label>
+        <select id="port" aria-label="Servo 2040 串口"></select>
+        <button id="connect" type="button">连接</button>
+      </div>
+      <div class="pwm-actions">
+        <span id="status" class="status" aria-live="polite">正在检测串口</span>
+        <button id="self-test" type="button" disabled>启动自检</button>
+        <button id="enable" class="primary" type="button">启用 PWM</button>
+        <button id="stop" class="danger" type="button">停止 PWM</button>
+      </div>
+      <p id="message" role="status" hidden></p>
+    </section>
+
+    <section class="connection card" aria-labelledby="body-title">
+      <h2 id="body-title">全身测试</h2>
+      <div class="body-actions">
+        <label for="body-choice">选择动作</label>
+        <select id="body-choice" aria-describedby="body-description" disabled></select>
+        <button id="body-test" type="button" aria-describedby="body-status" disabled>运行动作</button>
+      </div>
+      <div class="body-info">
+        <p id="body-description" hidden></p>
+        <p id="body-status" role="status">正在读取动作库…</p>
+      </div>
+    </section>
+
+    <section class="card drive-panel" aria-labelledby="drive-title">
+      <div class="drive-info">
+        <h2 id="drive-title">虚拟摇杆</h2>
+        <div class="drive-mode">
+          <label for="drive-mode">行进模式</label>
+          <select id="drive-mode" aria-describedby="drive-mode-description" disabled></select>
+        </div>
+        <div class="drive-mode" id="drive-speed-settings">
+          <label for="drive-speed">速度倍率</label>
+          <select id="drive-speed" disabled>
+            <option value="0.5">0.5× · 慢速</option>
+            <option value="0.75">0.75×</option>
+            <option value="1" selected>1.0× · 默认</option>
+            <option value="1.25">1.25×</option>
+            <option value="1.5">1.5× · 快速</option>
+          </select>
+        </div>
+        <div class="drive-mode" id="race-settings" hidden>
+          <label for="race-factor">Race 系数</label>
+          <input id="race-factor" type="number" min="0.5" max="3" step="any" value="1.5" inputmode="decimal" required disabled>
+          <span class="field-hint">0.5–3.0 · 调整步频</span>
+        </div>
+        <p id="drive-mode-description" hidden></p>
+        <p id="drive-help">按住拖动控制平移，推得越远走得越快。松手回到所选模式的站姿，再切换模式。速度倍率只调整步频，不改变抬腿高度。选中摇杆后也可用方向键。</p>
+        <div class="drive-turn" role="group" aria-label="原地转向">
+          <button id="turn-left" type="button" disabled>按住左转</button>
+          <button id="turn-right" type="button" disabled>按住右转</button>
+        </div>
+        <p id="drive-status" role="status">正在检查遥控状态…</p>
+      </div>
+      <div id="drive-pad" class="drive-pad" role="group" aria-label="方向摇杆，可用方向键"
+           aria-describedby="drive-help" aria-disabled="true" tabindex="-1">
+        <span class="drive-north" aria-hidden="true">前</span>
+        <span class="drive-west" aria-hidden="true">左</span>
+        <span class="drive-east" aria-hidden="true">右</span>
+        <span class="drive-south" aria-hidden="true">后</span>
+        <span id="drive-thumb" aria-hidden="true"></span>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="ring-pose-title">
+      <h2 id="ring-pose-title">三圈位姿联动</h2>
+      <form id="ring-pose-form" class="ring-pose-controls">
+        <div>
+          <label for="ring-pose">关节圈</label>
+          <select id="ring-pose">
+            <option value="1">第一圈 · 根部</option>
+            <option value="2">第二圈 · 大腿</option>
+            <option value="3">第三圈 · 小腿</option>
+          </select>
+        </div>
+        <div>
+          <label for="ring-angle">相对校准中位</label>
+          <input id="ring-angle" type="number" min="-45" max="45" step="1" value="0" inputmode="numeric" required>
+          <span>°</span>
+        </div>
+        <div class="ring-pose-actions">
+          <button type="button" data-ring-step="-5" disabled>−5°</button>
+          <button type="button" data-ring-step="5" disabled>+5°</button>
+          <button type="button" id="ring-center" disabled>回中</button>
+          <button type="submit" id="ring-apply" disabled>应用到六关节</button>
+        </div>
+      </form>
+      <p id="ring-pose-status" class="panel-note" role="status">正在检查校准状态…</p>
+    </section>
+
+    <div class="vision-workspace">
+      <section class="card vision-panel" aria-labelledby="cv-title">
+        <div class="section-heading">
+          <h2 id="cv-title">摄像头与 CV</h2>
+          <span id="cv-status" class="channel-tag">正在检查摄像头</span>
+        </div>
+        <div class="vision-view">
+          <img id="cv-frame" alt="摄像头实时画面及目标标记" hidden>
+          <p id="cv-placeholder">等待摄像头画面</p>
+        </div>
+        <div class="vision-controls">
+          <label for="cv-backend">识别后端</label>
+          <select id="cv-backend" aria-describedby="cv-backend-note" disabled>
+            <option value="mediapipe">MediaPipe · CPU</option>
+            <option value="rknn">RKNN · NPU</option>
+          </select>
+          <label for="cv-mode">检测模式</label>
+          <select id="cv-mode" disabled><option value="hand">手部跟踪</option><option value="person">人物跟踪</option><option value="object">物体跟踪</option><option value="motion">移动目标</option></select>
+          <button type="button" id="cv-preview" disabled>暂停预览</button>
+        </div>
+        <p class="panel-note" id="cv-backend-note"></p>
+        <p class="panel-note" id="cv-message" role="status" hidden></p>
+        <dl class="vision-readings">
+          <div><dt>采集</dt><dd id="cv-capture">—</dd></div>
+          <div><dt>目标</dt><dd id="cv-target">—</dd></div>
+          <div><dt>手势</dt><dd id="cv-gesture">—</dd></div>
+        </dl>
+        <p class="panel-note" id="cv-models" hidden></p>
+      </section>
+
+      <section class="card vision-panel" aria-labelledby="logic-title">
+        <div class="section-heading">
+          <h2 id="logic-title">低代码逻辑</h2>
+          <span class="channel-tag" id="logic-state">动作未授权</span>
+        </div>
+        <div class="vision-controls">
+          <button type="button" id="logic-follow" aria-describedby="logic-follow-status" disabled>开始跟随</button>
+          <button type="button" id="logic-stop" disabled>停止视觉动作</button>
+          <button type="button" id="logic-distance" disabled>记录跟随距离</button>
+          <button type="button" id="logic-arm" disabled>允许视觉动作</button>
+        </div>
+        <p class="panel-note">短暂漏检时保持当前动作，确认目标丢失后落脚停步，再检测到目标时继续。</p>
+        <p class="panel-note" id="logic-follow-status" role="status"></p>
+        <form id="follow-settings-form" class="follow-settings" aria-labelledby="follow-settings-title" hidden>
+          <h3 id="follow-settings-title">跟随策略</h3>
+          <div class="vision-rule">
+            <label>方向控制
+              <select id="follow-strategy" aria-describedby="follow-strategy-note">
+                <option value="align">先转向再前进</option>
+                <option value="turn">只原地转向</option>
+                <option value="translate">平移跟随</option>
+              </select>
+            </label>
+            <label>手掌停步大小（%）
+              <input id="follow-hand-size" type="number" min="8" max="26" step="1" required aria-describedby="follow-hand-size-note">
+            </label>
+          </div>
+          <p class="panel-note" id="follow-strategy-note"></p>
+          <p class="panel-note" id="follow-hand-size-note">手掌大小按画面高度计算。设得越大，允许跟得越近。</p>
+          <p class="panel-note" id="follow-hand-size-reading" hidden></p>
+          <p class="panel-note">行进模式与速度取自<a href="#drive-title">虚拟摇杆</a>。</p>
+          <div class="vision-controls">
+            <button type="submit" id="follow-settings-save" disabled>保存跟随设置</button>
+            <span id="follow-settings-message" class="follow-settings-status" role="status"></span>
+          </div>
+          <p class="panel-note" id="follow-settings-active"></p>
+          <p class="panel-note follow-command" id="follow-command-state"></p>
+        </form>
+        <form id="logic-form">
+          <div id="logic-rules"></div>
+          <div class="vision-controls">
+            <button type="button" id="logic-add" disabled>添加规则</button>
+            <button type="button" id="logic-example" disabled>插入示例</button>
+            <button type="submit" id="logic-save" disabled>保存规则</button>
+          </div>
+        </form>
+        <div class="vision-controls">
+          <label for="logic-event">模拟事件</label>
+          <select id="logic-event" disabled></select>
+          <button type="button" id="logic-simulate" disabled>模拟触发</button>
+        </div>
+        <p class="panel-note" id="logic-message" role="status"></p>
+        <ul id="logic-log" class="vision-log" aria-label="触发记录"></ul>
+      </section>
+    </div>
+
+    <div class="workspace">
+      <section class="card joint-panel" aria-labelledby="joints-title">
+        <div class="section-heading">
+          <h2 id="joints-title">关节通道</h2>
+          <span id="progress">0 / 18 已校准</span>
+        </div>
+        <div class="rings" role="group" aria-label="关节圈">
+          <button type="button" data-ring="1">第一圈 · 根部</button>
+          <button type="button" data-ring="2">第二圈 · 大腿</button>
+          <button type="button" data-ring="3">第三圈 · 小腿</button>
+        </div>
+        <div class="diagram">
+          <p class="side-label left">左侧</p>
+          <p class="front-label">机头 ↑</p>
+          <p class="side-label right">右侧</p>
+          <div id="left-joints" class="joint-grid"></div>
+          <div class="body-diagram" aria-hidden="true"><span>机身</span></div>
+          <div id="right-joints" class="joint-grid"></div>
+        </div>
+        <p class="panel-note">选中关节后，用右侧按钮微调。启用 PWM 会给已经接入的通道发送各自的保持位置。</p>
+      </section>
+
+      <section class="card control-panel" aria-labelledby="selected">
+        <div class="section-heading">
+          <h2 id="selected">L11</h2>
+          <span id="channel" class="channel-tag">板上 16 号口</span>
+        </div>
+        <form id="pulse-form" class="pulse-form">
+          <label for="pulse">当前脉宽</label>
+          <div class="pulse-field">
+            <input id="pulse" type="number" step="1" inputmode="numeric" required>
+            <span>µs</span>
+            <button type="submit" id="set-pulse">设定</button>
+          </div>
+        </form>
+        <div class="nudges" role="group" aria-label="舵机脉宽微调">
+          <button type="button" data-delta="-20">−20</button>
+          <button type="button" data-delta="-5">−5</button>
+          <button type="button" data-delta="5">+5</button>
+          <button type="button" data-delta="20">+20</button>
+        </div>
+        <div class="center-row">
+          <div class="return-actions" role="group" aria-label="回到参考位置">
+            <button id="return-setpoint" type="button" disabled>回到设定</button>
+            <button id="return-midpoint" type="button" disabled>回到校准中位</button>
+          </div>
+          <span id="limits"></span>
+        </div>
+        <div class="quick-preset">
+          <p id="quick-preset-label">快速脉宽</p>
+          <div class="quick-pulses" role="group" aria-labelledby="quick-preset-label">
+            <button type="button" data-quick-pulse="1500" disabled>1500 µs</button>
+            <button type="button" data-quick-pulse="1000" disabled>1000 µs</button>
+            <button type="button" data-quick-pulse="2000" disabled>2000 µs</button>
+          </div>
+        </div>
+        <div class="endpoints">
+          <div>
+            <span>−45°</span>
+            <strong id="cal-a">待记录</strong>
+            <div class="endpoint-actions">
+              <button type="button" data-point="cal_a">记录 −45°</button>
+              <button type="button" data-return-point="cal_a" disabled>回到 −45°</button>
+            </div>
+          </div>
+          <div>
+            <span>+45°</span>
+            <strong id="cal-b">待记录</strong>
+            <div class="endpoint-actions">
+              <button type="button" data-point="cal_b">记录 +45°</button>
+              <button type="button" data-return-point="cal_b" disabled>回到 +45°</button>
+            </div>
+          </div>
+        </div>
+        <form id="midpoint-form" class="midpoint-form">
+          <div class="control-footer">
+            <label for="midpoint-input">校准中位</label>
+            <button id="clear" class="subtle" type="button">清除本路记录</button>
+          </div>
+          <div class="midpoint-actions">
+            <div class="midpoint-field">
+              <input id="midpoint-input" type="number" inputmode="numeric" step="1"
+                     aria-describedby="midpoint-note" required disabled>
+              <span>µs</span>
+            </div>
+            <button id="use-current-midpoint" type="button" disabled>填入当前脉宽</button>
+            <button id="save-midpoint" type="submit" disabled>保存中位</button>
+          </div>
+          <p id="midpoint-note">保存后，两个端点会跟随中位偏移。</p>
+        </form>
+        <div class="verification-row">
+          <button id="verify" type="button" disabled>验证本路校准</button>
+        </div>
+        <div class="quick-preset">
+          <p id="leg-test-label">L1 三关节联动</p>
+          <div class="quick-pulses" role="group" aria-labelledby="leg-test-label">
+            <button type="button" data-leg-angle="45" disabled>+45°</button>
+            <button type="button" data-leg-angle="-45" disabled>−45°</button>
+            <button type="button" data-leg-angle="0" disabled>回中</button>
+          </div>
+          <div class="verification-row">
+            <button id="verify-leg" type="button" disabled>依次验证三点</button>
+            <span id="verify-status" role="status" hidden></span>
+          </div>
+        </div>
+      </section>
+    </div>
+    <p class="footer-note">记录会保存到本机。导出时，用已完成的两点数据更新对应关节，其余通道沿用项目现有配置。</p>
+  </main>
+</body>
+</html>

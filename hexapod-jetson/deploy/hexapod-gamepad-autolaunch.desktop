@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Hexapod Gamepad Autolaunch
+Comment=Lance la GUI Hexapod quand une manette se connecte
+Exec=/usr/bin/python3 /home/will/Applications/Hexapod/deploy/gamepad-autolaunch.py
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

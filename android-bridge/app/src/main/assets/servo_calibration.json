@@ -1,0 +1,104 @@
+{
+  "L1": {
+    "coxa": {
+      "gpio": 15,
+      "cal_a": 1940,
+      "cal_b": 1020
+    },
+    "femur": {
+      "gpio": 16,
+      "cal_a": 2000,
+      "cal_b": 1020
+    },
+    "tibia": {
+      "gpio": 17,
+      "cal_a": 1980,
+      "cal_b": 1000
+    }
+  },
+  "L2": {
+    "coxa": {
+      "gpio": 9,
+      "cal_a": 1940,
+      "cal_b": 1060
+    },
+    "femur": {
+      "gpio": 10,
+      "cal_a": 2050,
+      "cal_b": 1050
+    },
+    "tibia": {
+      "gpio": 11,
+      "cal_a": 1970,
+      "cal_b": 1010
+    }
+  },
+  "L3": {
+    "coxa": {
+      "gpio": 3,
+      "cal_a": 1960,
+      "cal_b": 1060
+    },
+    "femur": {
+      "gpio": 4,
+      "cal_a": 2000,
+      "cal_b": 1010
+    },
+    "tibia": {
+      "gpio": 5,
+      "cal_a": 1980,
+      "cal_b": 1010
+    }
+  },
+  "R1": {
+    "coxa": {
+      "gpio": 12,
+      "cal_a": 1910,
+      "cal_b": 996
+    },
+    "femur": {
+      "gpio": 13,
+      "cal_a": 1960,
+      "cal_b": 980
+    },
+    "tibia": {
+      "gpio": 14,
+      "cal_a": 1970,
+      "cal_b": 1030
+    }
+  },
+  "R2": {
+    "coxa": {
+      "gpio": 6,
+      "cal_a": 1980,
+      "cal_b": 1110
+    },
+    "femur": {
+      "gpio": 7,
+      "cal_a": 1940,
+      "cal_b": 1000
+    },
+    "tibia": {
+      "gpio": 8,
+      "cal_a": 1960,
+      "cal_b": 990
+    }
+  },
+  "R3": {
+    "coxa": {
+      "gpio": 0,
+      "cal_a": 1940,
+      "cal_b": 1040
+    },
+    "femur": {
+      "gpio": 1,
+      "cal_a": 1960,
+      "cal_b": 1020
+    },
+    "tibia": {
+      "gpio": 2,
+      "cal_a": 1960,
+      "cal_b": 1000
+    }
+  }
+}

@@ -1,0 +1,37 @@
+[Unit]
+Description=Hexapod GUI (PySide6 Qt6)
+Documentation=file:///home/will/Applications/Hexapod/CLAUDE.md
+After=hexapod.service display-manager.service
+Wants=hexapod.service
+
+[Service]
+Type=simple
+User=will
+Group=will
+WorkingDirectory=/home/will/Applications/Hexapod
+
+# X11 display. Ce unit n'a pas de session, il faut donc lui donner le display
+# explicitement -- contrairement au lanceur bureau et au watcher manette, qui
+# tournent DANS la session et heritent du bon. Avec l'autologin gdm il n'y a
+# plus d'ecran de connexion, donc la session prend :0 (c'etait :1 tant que le
+# greeter occupait :0). Le cookie X est celui gere par gdm, pas ~/.Xauthority.
+Environment=DISPLAY=:0
+Environment=XAUTHORITY=/run/user/1000/gdm/Xauthority
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+
+ExecStart=/usr/bin/python3 /home/will/Applications/Hexapod/gui/app.py --port 8888
+ExecStop=/bin/kill -SIGTERM $MAINPID
+
+# PAS de redemarrage auto : la GUI se lance manuellement via le lanceur
+# "Hexapod GUI" sur le bureau (cf. deploy/hexapod-gui.desktop). Le bouton
+# EXIT doit donc fermer definitivement l'appli, pas voir systemd la respawner.
+Restart=no
+
+# Logs
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=hexapod-gui
+
+# Pas de WantedBy : le service ne demarre pas automatiquement au boot.
+# Seul hexapod.service (moteur C++) tourne en arriere plan. La GUI est
+# lancee a la demande par l'utilisateur via le lanceur desktop.

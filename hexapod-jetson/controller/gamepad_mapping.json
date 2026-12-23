@@ -1,0 +1,129 @@
+{
+    "_comment": "Mapping DS4 (Sony 054c:05c4) via hid-playstation (module out-of-tree compile pour kernel 6.8 JP7.x). Vaut pour USB ET Bluetooth (hid-playstation prend les deux -> codes unifies). Boutons SEMANTIQUES : Cross=BTN_A/SOUTH, Circle=BTN_B/EAST, Triangle=BTN_NORTH, Square=BTN_WEST ; R-stick=ABS_RX/RY. cf. memoire ds4-bluetooth-broken-jetpack7.",
+    "deadzone": {
+        "left_stick": 0.1,
+        "right_stick": 0.1,
+        "trigger": 0.2
+    },
+    "axes": {
+        "walk_x": {
+            "code": "ABS_X",
+            "inverted": false,
+            "comment": "L-stick X -> walk lateral (corps X+ = droite)"
+        },
+        "walk_y": {
+            "code": "ABS_Y",
+            "inverted": true,
+            "comment": "L-stick Y -> walk forward (stick up = avant)"
+        },
+        "body_rotate": {
+            "code": "ABS_RX",
+            "inverted": false,
+            "comment": "R-stick X -> setrotate (yaw corps). hid-playstation : ABS_RX."
+        },
+        "body_pitch": {
+            "code": "ABS_RY",
+            "inverted": true,
+            "comment": "R-stick Y -> setdive pitch (stick up = nez avant). hid-playstation : ABS_RY."
+        }
+    },
+    "buttons": {
+        "stand": {
+            "code": "BTN_A",
+            "action": "stand",
+            "comment": "Cross (X) [BTN_SOUTH] -> stand"
+        },
+        "sit": {
+            "code": "BTN_B",
+            "action": "sit",
+            "comment": "Circle (O) [BTN_EAST] -> sit"
+        },
+        "home": {
+            "code": "BTN_NORTH",
+            "action": "home",
+            "comment": "Triangle -> home"
+        },
+        "bounce": {
+            "code": "BTN_WEST",
+            "action": "bounce",
+            "comment": "Square (Carre) -> bounce"
+        },
+        "gait_prev": {
+            "code": "BTN_TL",
+            "action": "gait_prev",
+            "comment": "L1 -> gait precedent (cycle)"
+        },
+        "gait_next": {
+            "code": "BTN_TR",
+            "action": "gait_next",
+            "comment": "R1 -> gait suivant (cycle)"
+        },
+        "race_hold": {
+            "code": "BTN_TR2",
+            "action": "race_hold",
+            "comment": "R2 (button) -> hold race (release = retour mode precedent)"
+        },
+        "torque": {
+            "code": "BTN_SELECT",
+            "action": "torque",
+            "comment": "Share -> torque toggle"
+        },
+        "remap_menu": {
+            "code": "BTN_START",
+            "action": "open_remap_menu",
+            "comment": "Options -> ouvre le menu remap (NON-REMAPPABLE)"
+        },
+        "beep": {
+            "code": "BTN_LEFT",
+            "action": "beep",
+            "device": "touchpad",
+            "comment": "Clic du TOUCHPAD -> beep. Le touchpad est un device evdev distinct ('... Touchpad') : le thread l'ouvre en plus de la manette et l'ajoute au select()."
+        },
+        "crab": {
+            "code": "BTN_THUMBL",
+            "action": "crab",
+            "comment": "L3 (clic stick G) -> toggle mode crabe : stick gauche = lateral seul (gauche/droite), pas d'avant/arriere. Stick droit (body) reste libre."
+        },
+        "keep": {
+            "code": "BTN_THUMBR",
+            "action": "keep",
+            "comment": "R3 (clic stick D) -> toggle maintien : stick gauche fige (pattes figees), seul le stick droit oriente le corps. Deplace de L2 vers R3 quand L2 est devenu l'homme-mort du suivi."
+        },
+        "quit": {
+            "code": "BTN_MODE",
+            "action": "quit",
+            "comment": "PS (appui long, duree reglable defaut 1.5s) -> arret complet : torque off + ferme la GUI (= bouton EXIT). Duree reglable dans la page Parametres du menu manette (appui Options) ou onglet Manette."
+        },
+        "follow_hold": {
+            "code": "BTN_TL2",
+            "action": "follow_hold",
+            "comment": "L2 -> HOMME-MORT du suivi de cible : le robot ne suit que tant que L2 est MAINTENU. Relache = arret immediat. Gachette choisie car un homme-mort se tient longtemps (symetrique de R2/race_hold)."
+        }
+    },
+    "dpad": {
+        "mode_standard": {
+            "axis": "ABS_HAT0Y",
+            "value": -1,
+            "action": "mode:standard",
+            "comment": "D-pad up -> mode standard"
+        },
+        "mode_quad": {
+            "axis": "ABS_HAT0Y",
+            "value": 1,
+            "action": "mode:quad",
+            "comment": "D-pad down -> mode quadruped"
+        },
+        "mode_block": {
+            "axis": "ABS_HAT0X",
+            "value": -1,
+            "action": "mode:block",
+            "comment": "D-pad left -> mode block"
+        },
+        "mode_offroad": {
+            "axis": "ABS_HAT0X",
+            "value": 1,
+            "action": "mode:offroad",
+            "comment": "D-pad right -> mode offroad"
+        }
+    }
+}

@@ -1,0 +1,33 @@
+[Unit]
+Description=Hexapod Controller (moteur C++ 142Hz, Jetson Orin Nano)
+Documentation=file:///home/will/Applications/Hexapod/CLAUDE.md
+After=network.target
+# Optionnel : attendre que le Servo2040 soit branché
+# Wants=dev-servo2040.device
+# After=dev-servo2040.device
+
+[Service]
+Type=simple
+User=will
+Group=will
+WorkingDirectory=/home/will/Applications/Hexapod
+ExecStart=/home/will/Applications/Hexapod/deploy/hexapod.sh
+ExecStop=/bin/kill -SIGTERM $MAINPID
+
+# Arrêt propre : laisser le temps à go_home() + stop()
+TimeoutStopSec=5
+
+# Redémarrage automatique si crash
+Restart=on-failure
+RestartSec=3
+
+# Accès série
+SupplementaryGroups=dialout
+
+# Logs
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=hexapod
+
+[Install]
+WantedBy=multi-user.target

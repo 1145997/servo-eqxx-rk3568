@@ -1,0 +1,888 @@
+"""本机 Servo 2040 手动校准界面。"""
+
+import argparse
+import copy
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import math
+from pathlib import Path
+import signal
+from threading import Event, RLock, Thread
+import time
+from uuid import uuid4
+
+import serial
+from serial.tools.list_ports import comports
+
+from servo2040_check import (
+    CHANNEL_COUNT, RELAY, SELF_TEST_MODE,
+    get_values, set_pulse_and_read_back, set_value, set_values,
+)
+from servo2040_logic import ACTIONS, CONDITIONS, EVENTS, LogicError, ServoLogic
+from servo2040_vision import Camera, CameraConfigurationError
+
+
+ROOT = Path(__file__).resolve().parent.parent
+STATIC = ROOT / "tools" / "servo_web"
+CONFIG = ROOT / "hexapod-jetson" / "servo_calibration.json"
+DRAFT = ROOT / "build" / "servo-calibration-draft.json"
+BODY_LIBRARY = ROOT / "tools" / "servo2040_body_tests.json"
+BODY_FRAME_SECONDS = 0.04
+WALK_FRAME_SECONDS = 0.02
+WALK_PWM_STEP_US = 60
+POSE_PWM_STEP_US = 20
+DRIVE_TIMEOUT_SECONDS = 0.45
+MIN_DRIVE_SPEED, MAX_DRIVE_SPEED = 0.5, 1.5
+MIN_RACE_FACTOR, MAX_RACE_FACTOR = 0.5, 3.0
+DEFAULT_RACE_FACTOR = object()
+MIN_US, MAX_US = 500, 2500
+POINTS = ("cal_a", "cal_b")
+JOINT_TYPES = ("coxa", "femur", "tibia")
+
+
+class RequestError(Exception):
+    pass
+
+
+@dataclass
+class DriveRun:
+    token: str
+    deadline: float
+    cadence: float
+    lease_seconds: float = DRIVE_TIMEOUT_SECONDS
+    axes: tuple = (0.0, 0.0, 0.0)
+    stopping: str = ""
+    cancelled: Event = field(default_factory=Event)
+
+
+@dataclass(frozen=True)
+class DriveProfile:
+    label: str
+    description: str
+    cadence: float
+    home: list
+    cycles: list
+
+
+def valid_frames(frames, scale):
+    return bool(frames) and all(
+        len(frame) == CHANNEL_COUNT and all(type(value) is int and abs(value) < scale for value in frame)
+        for frame in frames
+    )
+
+
+def calibrated_frame(frame, channels, scale):
+    pulses = [0] * CHANNEL_COUNT
+    for (index, a, b), value in zip(channels, frame):
+        pulses[index] = (a + b) // 2 + int(value * (b - a) / (2 * scale))
+    return pulses
+
+
+def drive_frame(cycles, home, axes, phase):
+    x, y, turn = axes
+    if turn:
+        first = second = cycles[8 if turn > 0 else 9]
+        blend = 0
+        amplitude = abs(turn)
+    else:
+        direction = (math.atan2(y, x) / math.tau * 8) % 8
+        index = int(direction) % 8
+        first, second = cycles[index], cycles[(index + 1) % 8]
+        blend = direction - int(direction)
+        amplitude = min(1.0, math.hypot(x, y))
+    position = phase * len(first)
+    index = int(position) % len(first)
+    following = (index + 1) % len(first)
+    fraction = position - int(position)
+    result = []
+    for neutral, a, b, c, d in zip(home, first[index], first[following], second[index], second[following]):
+        low = a + (b - a) * fraction
+        high = c + (d - c) * fraction
+        result.append(neutral + (low + (high - low) * blend - neutral) * amplitude)
+    return result
+
+
+def ramp_frames(current, goal, max_step=POSE_PWM_STEP_US):
+    deltas = [end - start for start, end in zip(current, goal)]
+    steps = max(1, (max(map(abs, deltas)) + max_step - 1) // max_step)
+    for step in range(1, steps + 1):
+        yield [start + round(delta * step / steps) for start, delta in zip(current, deltas)]
+
+
+def wait_for_frame(cancelled, deadline, period):
+    # Pace against the prior deadline so Windows timer rounding and serial
+    # write time do not accumulate once per frame.
+    now = time.monotonic()
+    deadline = max(deadline + period, now)
+    cancelled.wait(deadline - now)
+    return deadline
+
+
+class Calibrator:
+    def __init__(self, config, draft):
+        self.config = config
+        self.draft = draft
+        self.samples = json.loads(draft.read_text(encoding="utf-8")) if draft.exists() else {}
+        self.joints = {
+            f"{leg}{ring}": {"leg": leg, "joint": joint, "ring": ring, "channel": values[joint]["gpio"] + 1}
+            for leg, values in config.items()
+            for ring, joint in enumerate(JOINT_TYPES, 1)
+        }
+        self.lock = RLock()
+        self.port = None
+        self.enabled = False
+        self.self_test = False
+        self.supports_self_test = False
+        self.pulses = []
+        self.notice = ""
+        self.body_run = None
+        self.body_status = ""
+        self.drive_run = None
+        self.drive_status = ""
+        self.body_library = self.load_body_library()
+
+    def load_body_library(self):
+        try:
+            library = json.loads(BODY_LIBRARY.read_text(encoding="utf-8"))
+            labels, scale, tests = library["joints"], library["scale"], library["tests"]
+            indices = [self.index(label) for label in labels]
+            if sorted(indices) != list(range(CHANNEL_COUNT)) or type(scale) is not int or scale <= 0:
+                raise ValueError
+            motions = {}
+            for test in tests:
+                info = {key: test[key] for key in ("id", "group", "label", "description")}
+                locomotion = test.get("locomotion", False)
+                frames = test["frames"]
+                if (
+                    any(not isinstance(value, str) or not value for value in info.values())
+                    or info["id"] in motions
+                    or type(locomotion) is not bool
+                    or not valid_frames(frames, scale) or frames[0] != frames[-1]
+                ):
+                    raise ValueError
+                motions[info["id"]] = ({**info, "locomotion": locomotion}, frames)
+        except (OSError, KeyError, TypeError, ValueError, RequestError):
+            return [], [], 1, {}, {}
+
+        profiles = {}
+        try:
+            for drive in library["drive"]:
+                mode, label, description, cadence = (drive[name] for name in ("id", "label", "description", "cadence"))
+                home, translation = drive["home"], drive["translation"]
+                cycles = [*translation, drive["left"], drive["right"]]
+                if (
+                    not all(isinstance(value, str) and value for value in (mode, label, description))
+                    or mode in profiles
+                    or type(cadence) not in (int, float) or not 0.25 <= cadence <= 2.0
+                    or len(home) != 1 or not valid_frames(home, scale)
+                    or len(translation) != 8 or len(cycles[0]) < 2
+                    or not all(len(cycle) == len(cycles[0]) and valid_frames(cycle, scale) for cycle in cycles)
+                ):
+                    raise ValueError
+                profiles[mode] = DriveProfile(label, description, cadence, home[0], cycles)
+        except (KeyError, TypeError, ValueError):
+            profiles = {}
+        return labels, indices, scale, motions, profiles
+
+    def available_ports(self):
+        return [p.device for p in comports() if (p.vid, p.pid) == (0x2E8A, 0x000A)]
+
+    def state(self):
+        ports = self.available_ports()
+        drive_profiles = self.body_library[4]
+        if self.port and self.port.port not in ports:
+            self.cancel_body_test("全身测试因 USB 断开而中止。")
+            self.cancel_drive("USB 已断开，遥控已中止。")
+            self.notice = "USB 连接已断开，PWM 状态未知。重新接入后请重新连接。"
+            self.port.close()
+            self.port = None
+            self.enabled = False
+            self.self_test = False
+            self.supports_self_test = False
+            self.pulses = []
+        return {
+            "ports": ports,
+            "port": self.port.port if self.port else None,
+            "enabled": self.enabled,
+            "self_test": self.self_test,
+            "supports_self_test": self.supports_self_test,
+            "body_running": self.body_run is not None,
+            "body_status": self.body_status,
+            "body_tests": [info for info, _ in self.body_library[3].values()],
+            "drive_ready": bool(drive_profiles),
+            "drive_modes": [
+                {"id": mode, "label": profile.label, "description": profile.description}
+                for mode, profile in drive_profiles.items()
+            ],
+            "drive_running": self.drive_run is not None,
+            "drive_status": self.drive_status,
+            "forward_running": self.body_run is not None,
+            "forward_status": self.body_status,
+            "joints": self.joints,
+            "pulses": self.pulses,
+            "samples": self.samples,
+            "limits": [MIN_US, MAX_US],
+            "notice": self.notice,
+        }
+
+    def connect(self, device):
+        if device not in self.available_ports():
+            raise RequestError("请选择已识别的 Servo 2040 串口。")
+        if self.port:
+            self.disconnect()
+        port = serial.Serial(device, 115200, timeout=0.7, write_timeout=0.7)
+        try:
+            # The stock calibration firmware treats the first byte as a keypress.
+            time.sleep(2.6)
+            if port.read_all():
+                raise RequestError("板上固件在输出串口文本。请使用项目的 Chica 通信固件。")
+            get_values(port, 0, CHANNEL_COUNT)
+            set_value(port, RELAY, 0)
+            self.pulses = get_values(port, 0, CHANNEL_COUNT)
+            try:
+                self.supports_self_test = get_values(port, SELF_TEST_MODE, 1) == [0]
+            except RuntimeError:
+                # Older Chica firmware does not expose the self-test register.
+                self.supports_self_test = False
+        except BaseException:
+            port.close()
+            raise
+        self.port = port
+        self.notice = ""
+        self.drive_status = ""
+
+    def disconnect(self):
+        self.cancel_body_test("全身测试已中止。")
+        self.cancel_drive("遥控已中止。")
+        if self.port is None:
+            return
+        try:
+            set_value(self.port, RELAY, 0)
+        finally:
+            self.port.close()
+            self.port = None
+            self.enabled = False
+            self.self_test = False
+            self.supports_self_test = False
+            self.pulses = []
+
+    def index(self, name):
+        if not isinstance(name, str) or name not in self.joints:
+            raise RequestError("请选择一个关节。")
+        return self.joints[name]["channel"] - 1
+
+    def power(self, enabled):
+        if self.port is None:
+            raise RequestError("请先连接 Servo 2040。")
+        if type(enabled) is not bool:
+            raise RequestError("PWM 状态无效。")
+        if enabled and self.self_test:
+            raise RequestError("请先退出舵机自检。")
+        if not enabled:
+            self.cancel_body_test("全身测试已中止。")
+            self.cancel_drive("遥控已中止。")
+        set_value(self.port, RELAY, int(enabled))
+        self.pulses = get_values(self.port, 0, CHANNEL_COUNT)
+        self.enabled = enabled
+        self.self_test = False
+
+    def set_self_test(self, enabled):
+        if self.port is None:
+            raise RequestError("请先连接 Servo 2040。")
+        if not self.supports_self_test:
+            raise RequestError("当前固件没有自检模式。")
+        if type(enabled) is not bool:
+            raise RequestError("自检模式状态无效。")
+        if self.self_test == enabled:
+            return
+        set_value(self.port, SELF_TEST_MODE, int(enabled))
+        if get_values(self.port, SELF_TEST_MODE, 1) != [int(enabled)]:
+            raise RuntimeError("自检模式回读不一致。")
+        self.pulses = get_values(self.port, 0, CHANNEL_COUNT)
+        self.self_test = enabled
+        self.enabled = False
+
+    def read_joint(self, index):
+        if self.port is None or not self.enabled:
+            raise RequestError("请先连接并启用 PWM。")
+        current, = get_values(self.port, index, 1)
+        self.pulses[index] = current
+        return current
+
+    def move(self, payload):
+        index = self.index(payload.get("joint"))
+        current = self.read_joint(index)
+        if "delta" in payload:
+            delta = payload["delta"]
+            if type(delta) is not int or delta not in (-20, -5, 5, 20):
+                raise RequestError("请选择 5 µs 或 20 µs 的微调步长。")
+            pulse = min(MAX_US, max(MIN_US, current + delta))
+        else:
+            pulse = payload.get("pulse")
+            if type(pulse) is not int or not MIN_US <= pulse <= MAX_US:
+                raise RequestError(f"脉宽须为 {MIN_US}–{MAX_US} µs 的整数。")
+        if not MIN_US <= current <= MAX_US:
+            raise RequestError(f"当前回读 {current} µs 超出这批舵机的校准范围。")
+        step = 20 if pulse > current else -20
+        for waypoint in range(current + step, pulse, step):
+            set_value(self.port, index, waypoint)
+            time.sleep(0.03)
+        set_pulse_and_read_back(self.port, index + 1, pulse, show=False)
+        self.pulses[index] = pulse
+
+    def calibration_endpoints(self, labels):
+        endpoints = {}
+        missing = []
+        for label in labels:
+            sample = self.samples.get(label, {})
+            a, b = (sample.get(key) for key in POINTS)
+            if not all(type(pulse) is int and MIN_US <= pulse <= MAX_US for pulse in (a, b)) or a == b:
+                missing.append(label)
+            else:
+                endpoints[label] = a, b
+        if missing:
+            raise RequestError(f"请先完成 {'、'.join(missing)} 的两点校准。")
+        return endpoints
+
+    def move_leg(self, leg, angle):
+        if not isinstance(leg, str) or leg not in self.config:
+            raise RequestError("请选择一条腿。")
+        if type(angle) is not int or angle not in (45, -45, 0):
+            raise RequestError("联动角度须为 +45°、−45° 或 0°。")
+        self.move_group((f"{leg}{ring}" for ring in range(1, len(JOINT_TYPES) + 1)), angle, leg)
+
+    def move_ring(self, ring, angle):
+        if type(ring) is not int or not 1 <= ring <= len(JOINT_TYPES):
+            raise RequestError("请选择第一、第二或第三圈。")
+        if type(angle) is not int or not -45 <= angle <= 45:
+            raise RequestError("联动角度须为 −45° 到 +45° 的整数。")
+        self.move_group((f"{leg}{ring}" for leg in self.config), angle, f"第 {ring} 圈")
+
+    def move_group(self, labels, angle, name):
+        if self.port is None or not self.enabled or self.self_test:
+            raise RequestError("请先连接并启用手动 PWM。")
+        targets = {}
+        for label, (a, b) in self.calibration_endpoints(labels).items():
+            center = (a + b) // 2
+            endpoint = a if angle < 0 else b
+            targets[self.index(label)] = round(center + (endpoint - center) * abs(angle) / 45)
+        first, last = min(targets), max(targets)
+        count = last - first + 1
+        current = get_values(self.port, first, count)
+        if any(not MIN_US <= current[index - first] <= MAX_US for index in targets):
+            raise RequestError(f"{name}有一路脉宽超出范围，请先检查当前设置。")
+        goal = [targets.get(first + offset, pulse) for offset, pulse in enumerate(current)]
+        for frame in ramp_frames(current, goal):
+            set_values(self.port, first, frame)
+            if frame != goal:
+                time.sleep(0.03)
+        actual = get_values(self.port, first, count)
+        if actual != goal:
+            raise RuntimeError(f"{name}脉宽回读不一致：设定 {goal}，回读 {actual}")
+        self.pulses[first:first + count] = actual
+
+    def start_body_test(self, selection):
+        labels, indices, scale, motions, _ = self.body_library
+        if not motions:
+            raise RequestError("无法读取全身测试动作库。")
+        if not isinstance(selection, str) or selection not in motions:
+            raise RequestError("请选择一个全身测试动作。")
+        if self.port is None or not self.enabled or self.self_test:
+            raise RequestError("请先连接并启用手动 PWM。")
+        endpoints = self.calibration_endpoints(self.joints)
+        info, frames = motions[selection]
+        channels = [(index, *endpoints[label]) for label, index in zip(labels, indices)]
+        targets = [calibrated_frame(frame, channels, scale) for frame in frames]
+        current = get_values(self.port, 0, CHANNEL_COUNT)
+        if any(not MIN_US <= pulse <= MAX_US for pulse in current):
+            raise RequestError("当前有舵机脉宽超出范围，请先检查设置。")
+
+        run = Event()
+        self.body_run = run
+        self.body_status = "正在进入标准站姿…"
+        Thread(target=self.run_body_test, args=(run, info, current, targets), daemon=True).start()
+
+    def cancel_body_test(self, status):
+        if self.body_run is not None:
+            self.body_run.set()
+            self.body_run = None
+            self.body_status = status
+
+    def run_body_test(self, run, info, current, targets):
+        label = info["label"]
+        walking = info["locomotion"]
+        playback_period = WALK_FRAME_SECONDS if walking else BODY_FRAME_SECONDS
+        playback_step = WALK_PWM_STEP_US if walking else POSE_PWM_STEP_US
+        playback = []
+        for start, goal in zip(targets, targets[1:]):
+            playback.extend(ramp_frames(start, goal, playback_step))
+        stages = [("正在进入标准站姿…", ramp_frames(current, targets[0]), targets[0], BODY_FRAME_SECONDS)]
+        if playback:
+            stages.append((f"正在测试 {label}…", playback, targets[-1], playback_period))
+        try:
+            for status, frames, goal, period in stages:
+                deadline = time.monotonic()
+                for frame in frames:
+                    with self.lock:
+                        if run.is_set():
+                            return
+                        self.body_status = status
+                        set_values(self.port, 0, frame)
+                    deadline = wait_for_frame(run, deadline, period)
+                with self.lock:
+                    if run.is_set():
+                        return
+                    self.pulses = get_values(self.port, 0, CHANNEL_COUNT)
+                    if self.pulses != goal:
+                        raise RuntimeError("全身测试脉宽回读不一致。")
+            with self.lock:
+                if not run.is_set():
+                    self.body_run = None
+                    self.body_status = f"{label}完成，当前保持标准站姿。18 路 PWM 回读通过。"
+        except (OSError, RuntimeError) as error:
+            with self.lock:
+                if not run.is_set():
+                    self.handle_serial_error(error)
+                    self.body_status = f"{label}测试失败。"
+
+    def drive_profile(self, mode="standard", speed=1.0, race_factor=DEFAULT_RACE_FACTOR):
+        profiles = self.body_library[4]
+        if not profiles:
+            raise RequestError("无法读取遥控步态。")
+        if not isinstance(mode, str) or mode not in profiles:
+            raise RequestError("请选择有效的行进模式。")
+        if type(speed) not in (int, float) or not MIN_DRIVE_SPEED <= speed <= MAX_DRIVE_SPEED:
+            raise RequestError("速度倍率须为 0.5–1.5。")
+        profile = profiles[mode]
+        cadence = profile.cadence * speed
+        if race_factor is not DEFAULT_RACE_FACTOR:
+            if mode != "race":
+                raise RequestError("Race 系数只适用于竞速模式。")
+            if type(race_factor) not in (int, float) or not MIN_RACE_FACTOR <= race_factor <= MAX_RACE_FACTOR:
+                raise RequestError("Race 系数须为 0.5–3.0。")
+            cadence = race_factor
+        return profile, cadence
+
+    def drive_options(self, payload):
+        if not isinstance(payload, dict):
+            raise RequestError("请检查虚拟摇杆的行进设置。")
+        options = {"mode": payload.get("mode", "standard"), "speed": payload.get("speed", 1.0)}
+        if "race_factor" in payload:
+            options["race_factor"] = payload["race_factor"]
+        self.drive_profile(**options)
+        return options
+
+    def start_drive(self, mode="standard", speed=1.0, race_factor=DEFAULT_RACE_FACTOR,
+                    *, lease_seconds=DRIVE_TIMEOUT_SECONDS):
+        profile, cadence = self.drive_profile(mode, speed, race_factor)
+        labels, indices, scale, _, _ = self.body_library
+        if self.port is None or not self.enabled or self.self_test:
+            raise RequestError("请先连接并启用手动 PWM。")
+        endpoints = self.calibration_endpoints(self.joints)
+        channels = [(index, *endpoints[label]) for label, index in zip(labels, indices)]
+        current = get_values(self.port, 0, CHANNEL_COUNT)
+        if any(not MIN_US <= pulse <= MAX_US for pulse in current):
+            raise RequestError("当前有舵机脉宽超出范围，请先检查设置。")
+
+        run = DriveRun(uuid4().hex, time.monotonic() + lease_seconds, cadence, lease_seconds)
+        self.drive_run = run
+        self.drive_status = f"等待摇杆输入（{profile.label}）。"
+        Thread(target=self.run_drive, args=(run, current, channels, scale, profile), daemon=True).start()
+        return run.token
+
+    def update_drive(self, payload, *, valid_until=None):
+        run = self.drive_run
+        stopping = payload.get("stop") is True
+        if run is None or payload.get("token") != run.token or run.stopping:
+            if stopping:
+                return
+            raise RequestError("本次遥控已结束，请重新按住摇杆。")
+        if stopping:
+            run.stopping = "已松开摇杆。"
+            return
+        now = time.monotonic()
+        if now >= run.deadline:
+            run.stopping = "遥控信号超时。"
+            raise RequestError("遥控信号已超时，请重新按住摇杆。")
+
+        axes = tuple(payload.get(name) for name in ("x", "y", "turn"))
+        if any(type(value) not in (int, float) or not -1 <= value <= 1 for value in axes):
+            raise RequestError("摇杆输入超出范围。")
+        x, y, turn = axes
+        if turn and (x or y):
+            raise RequestError("请选择平移或原地转向。")
+        magnitude = abs(turn) if turn else math.hypot(x, y)
+        gain = (min(1.0, magnitude) - 0.12) / (0.88 * magnitude) if magnitude > 0.12 else 0
+        run.axes = (x * gain, y * gain, turn * gain)
+        run.deadline = now + run.lease_seconds
+        if valid_until is not None:
+            run.deadline = min(run.deadline, valid_until)
+
+    def cancel_drive(self, status):
+        if self.drive_run is not None:
+            self.drive_run.cancelled.set()
+            self.drive_run = None
+            self.drive_status = status
+
+    def run_drive(self, run, current, channels, scale, profile):
+        home = profile.home
+        standing = calibrated_frame(home, channels, scale)
+        phase = 0.0
+        axes = (0.0, 0.0, 0.0)
+        started = False
+        approaching = True
+        deadline = time.monotonic()
+        try:
+            while not run.cancelled.is_set():
+                max_step = POSE_PWM_STEP_US
+                phase_step = 0.0
+                with self.lock:
+                    if run.cancelled.is_set():
+                        return
+                    if not run.stopping and time.monotonic() >= run.deadline:
+                        run.stopping = "遥控信号超时。"
+                    goal = current
+                    if run.stopping or not any(run.axes):
+                        axes, phase, approaching = (0.0, 0.0, 0.0), 0.0, True
+                        if started:
+                            goal = standing
+                        self.drive_status = "正在落脚回到站姿…" if goal != current else "等待摇杆输入。"
+                    else:
+                        started = True
+                        approaching = approaching and current != standing
+                        if approaching:
+                            goal = standing
+                            self.drive_status = f"正在进入站姿（{profile.label}）…"
+                        else:
+                            axes = tuple(old + 0.3 * (new - old) for old, new in zip(axes, run.axes))
+                            goal = calibrated_frame(drive_frame(profile.cycles, home, axes, phase), channels, scale)
+                            speed = min(1.0, math.hypot(*axes))
+                            cadence = (0.5 + 0.5 * speed) * run.cadence
+                            phase_step = cadence * WALK_FRAME_SECONDS
+                            max_step = WALK_PWM_STEP_US
+                            self.drive_status = f"正在遥控（{profile.label}）。"
+
+                    if current != goal:
+                        current = next(ramp_frames(current, goal, max_step))
+                        set_values(self.port, 0, current)
+                        self.pulses = current
+                    if current == goal:
+                        phase = (phase + phase_step) % 1
+                    if run.stopping and (not started or current == standing):
+                        if started:
+                            self.pulses = get_values(self.port, 0, CHANNEL_COUNT)
+                            if self.pulses != standing:
+                                raise RuntimeError("遥控停车站姿的脉宽回读不一致。")
+                        suffix = f"已回到站姿（{profile.label}）。" if started else "遥控已结束。"
+                        self.cancel_drive(run.stopping + suffix)
+                        return
+                deadline = wait_for_frame(run.cancelled, deadline, WALK_FRAME_SECONDS)
+        except (OSError, RuntimeError) as error:
+            with self.lock:
+                if not run.cancelled.is_set():
+                    self.handle_serial_error(error)
+                    self.drive_status = "遥控因串口异常已中止。"
+
+    def handle_serial_error(self, error):
+        try:
+            self.disconnect()
+            self.notice = f"操作失败，已断开串口。{error}"
+        except OSError:
+            self.notice = f"串口通信异常，PWM 状态未知。{error}"
+
+    def save_samples(self, samples):
+        self.draft.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.draft.with_suffix(".tmp")
+        temporary.write_text(json.dumps(samples, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        temporary.replace(self.draft)
+        self.samples = samples
+        self.body_status = ""
+        self.drive_status = ""
+
+    def set_midpoint(self, name, pulse):
+        self.index(name)
+        a, b = self.calibration_endpoints([name])[name]
+        if type(pulse) is not int:
+            raise RequestError("中位脉宽须为整数。")
+
+        midpoint = (a + b) // 2
+        lower = midpoint + MIN_US - min(a, b)
+        upper = midpoint + MAX_US - max(a, b)
+        if not lower <= pulse <= upper:
+            raise RequestError(f"本路中位可设为 {lower}–{upper} µs，确保两个端点都在范围内。")
+        offset = pulse - midpoint
+        if offset:
+            row = {**self.samples[name], "cal_a": a + offset, "cal_b": b + offset}
+            self.save_samples({**self.samples, name: row})
+
+    def record(self, name, point):
+        index = self.index(name)
+        if point not in POINTS:
+            raise RequestError("请选择 −45° 或 +45°。")
+        pulse = self.read_joint(index)
+        if not MIN_US <= pulse <= MAX_US:
+            raise RequestError("脉宽超出校准范围。")
+        row = dict(self.samples.get(name, {}))
+        other = POINTS[1] if point == POINTS[0] else POINTS[0]
+        if row.get(other) == pulse:
+            raise RequestError("两个角度的脉宽相同，请继续微调后再记录。")
+        row[point] = pulse
+        self.save_samples({**self.samples, name: row})
+
+    def clear(self, name):
+        self.index(name)
+        self.save_samples({label: row for label, row in self.samples.items() if label != name})
+
+    def export(self):
+        config = copy.deepcopy(self.config)
+        for name, joint in self.joints.items():
+            row = self.samples.get(name, {})
+            if all(point in row for point in POINTS) and row["cal_a"] != row["cal_b"]:
+                config[joint["leg"]][joint["joint"]].update(row)
+        return config
+
+
+class Handler(BaseHTTPRequestHandler):
+    def send_data(self, status, body, content_type, download=None):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        if download:
+            self.send_header("Content-Disposition", f'attachment; filename="{download}"')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_json(self, data, status=200, download=None):
+        body = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        self.send_data(status, body, "application/json; charset=utf-8", download)
+
+    def authorized(self):
+        address = self.connection.getsockname()[0]
+        host = self.headers.get("Host")
+        origin = self.headers.get("Origin")
+        names = {address, *self.server.allowed_hosts}
+        if address == "127.0.0.1":
+            names.add("localhost")
+        return (host in {f"{name}:{self.server.server_port}" for name in names}
+                and origin in (None, f"http://{host}")
+                and self.headers.get("Sec-Fetch-Site") not in ("cross-site", "same-site"))
+
+    def do_GET(self):
+        if not self.authorized():
+            self.send_json({"error": "请使用控制主机的 IP 地址和 WebUI 端口。"}, 403)
+            return
+        if self.path == "/api/vision":
+            camera, logic = self.server.camera, self.server.logic
+            self.send_json({"configured": camera is not None, "camera": camera.snapshot() if camera else None,
+                            **logic.snapshot(), "options": {"events": EVENTS, "conditions": CONDITIONS, "actions": ACTIONS}})
+            return
+        if self.path == "/api/vision/stream":
+            self.stream_camera()
+            return
+        if self.path in ("/api/state", "/api/export"):
+            with self.server.calibrator.lock:
+                if self.path == "/api/state":
+                    self.send_json(self.server.calibrator.state())
+                else:
+                    self.send_json(self.server.calibrator.export(), download="servo_calibration.json")
+            return
+        static_files = {
+            "/": ("index.html", "text/html; charset=utf-8"),
+            "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+            "/joystick.js": ("joystick.js", "text/javascript; charset=utf-8"),
+            "/vision.js": ("vision.js", "text/javascript; charset=utf-8"),
+            "/style.css": ("style.css", "text/css; charset=utf-8"),
+        }
+        if self.path not in static_files:
+            self.send_json({"error": "页面不存在。"}, 404)
+            return
+        filename, mime = static_files[self.path]
+        self.send_data(200, (STATIC / filename).read_bytes(), mime)
+
+    def stream_camera(self):
+        camera = self.server.camera
+        if camera is None:
+            self.send_json({"error": "未配置摄像头。"}, 404)
+            return
+        self.connection.settimeout(3)
+        self.send_response(200)
+        self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        sequence = -1
+        deadline = time.monotonic() + 5
+        try:
+            while not camera.stop.is_set() and time.monotonic() < deadline:
+                sequence, jpeg = camera.frame(sequence)
+                if jpeg:
+                    header = f"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {len(jpeg)}\r\n\r\n"
+                    self.wfile.write(header.encode("ascii") + jpeg + b"\r\n")
+                    deadline = time.monotonic() + 5
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, ConnectionAbortedError):
+            pass
+
+    def vision_post(self, payload):
+        logic = self.server.logic
+        try:
+            if self.path == "/api/vision/rules":
+                logic.save(payload.get("rules"))
+            elif self.path == "/api/vision/simulate":
+                logic.simulate(payload.get("event"))
+            elif self.path == "/api/vision/arm":
+                self.send_json({"token": logic.arm(payload.get("drive"))})
+                return
+            elif self.path == "/api/vision/keepalive":
+                logic.keepalive(payload.get("token"), payload.get("drive"))
+            elif self.path == "/api/vision/disarm":
+                logic.disarm("视觉动作已解除授权。")
+            elif self.path == "/api/vision/follow":
+                token = logic.start_manual_follow(payload.get("token"), payload.get("drive"))
+                self.send_json({**logic.snapshot(), "token": token})
+                return
+            elif self.path == "/api/vision/follow-distance":
+                logic.record_follow_distance()
+            elif self.path == "/api/vision/follow-settings":
+                logic.save_follow_settings(payload.get("settings"))
+            elif self.path == "/api/vision/stop":
+                with logic.lock:
+                    logic.stop_motion()
+            elif self.path in ("/api/vision/mode", "/api/vision/backend"):
+                camera = self.server.camera
+                if camera is None:
+                    raise LogicError("摄像头未配置。")
+                field = self.path.rsplit("/", 1)[-1]
+                camera.configure(**{field: payload.get(field) or ""})
+            else:
+                self.send_json({"error": "未知操作。"}, 404)
+                return
+        except (LogicError, RequestError, CameraConfigurationError) as error:
+            self.send_json({"error": str(error)}, 400)
+            return
+        except OSError:
+            self.send_json({"error": "无法写入规则文件。"}, 503)
+            return
+        self.send_json(logic.snapshot())
+
+    def do_POST(self):
+        if not self.authorized():
+            self.send_json({"error": "只接受本 WebUI 页面发出的控制请求。"}, 403)
+            return
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            if not 0 < length <= 4096 or self.headers.get_content_type() != "application/json":
+                raise ValueError
+            payload = json.loads(self.rfile.read(length))
+            if not isinstance(payload, dict):
+                raise ValueError
+        except ValueError:
+            self.send_json({"error": "控制请求格式无效。"}, 400)
+            return
+
+        if self.path.startswith("/api/vision/"):
+            self.vision_post(payload)
+            return
+        if self.path == "/api/disconnect" or (self.path == "/api/power" and payload.get("enabled") is False):
+            self.server.logic.disarm("串口断开或 PWM 已关闭。")
+        board = self.server.calibrator
+        with board.lock:
+            response = None
+            try:
+                can_stop = (
+                    self.path == "/api/disconnect" or
+                    (self.path == "/api/power" and payload.get("enabled") is False)
+                )
+                if board.body_run is not None and not can_stop:
+                    raise RequestError("全身测试正在运行。")
+                if board.drive_run is not None and not can_stop and self.path != "/api/drive":
+                    raise RequestError("虚拟摇杆正在使用，请先松手。")
+                if self.path == "/api/connect":
+                    board.connect(payload.get("port"))
+                elif self.path == "/api/disconnect":
+                    board.disconnect()
+                elif self.path == "/api/power":
+                    board.power(payload.get("enabled"))
+                elif self.path == "/api/self-test":
+                    board.set_self_test(payload.get("enabled"))
+                elif self.path == "/api/move":
+                    board.move(payload)
+                elif self.path == "/api/move-leg":
+                    board.move_leg(payload.get("leg"), payload.get("angle"))
+                elif self.path == "/api/move-ring":
+                    board.move_ring(payload.get("ring"), payload.get("angle"))
+                elif self.path == "/api/body-test":
+                    board.start_body_test(payload.get("test"))
+                elif self.path == "/api/forward-test":
+                    board.start_body_test("forward")
+                elif self.path == "/api/drive-start":
+                    response = {"token": board.start_drive(**board.drive_options(payload))}
+                elif self.path == "/api/drive":
+                    board.update_drive(payload)
+                    response = {"ok": True}
+                elif self.path == "/api/record":
+                    board.record(payload.get("joint"), payload.get("point"))
+                elif self.path == "/api/midpoint":
+                    board.set_midpoint(payload.get("joint"), payload.get("pulse"))
+                elif self.path == "/api/clear":
+                    board.clear(payload.get("joint"))
+                else:
+                    raise RequestError("未知操作。")
+            except RequestError as error:
+                self.send_json({"error": str(error), "state": board.state()}, 400)
+                return
+            except (OSError, RuntimeError) as error:
+                board.handle_serial_error(error)
+                self.send_json({"error": board.notice, "state": board.state()}, 503)
+                return
+            self.send_json(board.state() if response is None else response)
+
+    def log_message(self, format, *args):
+        if len(args) < 2 or str(args[1]) not in ("200", "404"):
+            super().log_message(format, *args)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8765, help="本机网页端口，默认 8765")
+    parser.add_argument("--host", default="127.0.0.1", help="监听地址，局域网使用 0.0.0.0")
+    parser.add_argument("--allow-host", action="append", default=[], help="允许额外的局域网主机名，可重复")
+    parser.add_argument("--draft", type=Path, default=DRAFT, help="舵机校准草稿路径")
+    parser.add_argument("--rules", type=Path, default=ROOT / "build" / "vision-rules.json", help="视觉规则路径")
+    parser.add_argument("--camera", help="Windows DirectShow 索引或 Ubuntu V4L2 路径/索引")
+    parser.add_argument("--camera-width", type=int, default=640)
+    parser.add_argument("--camera-height", type=int, default=480)
+    parser.add_argument("--camera-fps", type=int, default=30)
+    parser.add_argument("--models", type=Path, default=ROOT / "models" / "vision")
+    args = parser.parse_args()
+    if min(args.camera_width, args.camera_height, args.camera_fps) <= 0:
+        parser.error("摄像头宽、高、帧率须为正数")
+    config = json.loads(CONFIG.read_text(encoding="utf-8"))
+    def terminate(_signum, _frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, terminate)
+    with ThreadingHTTPServer((args.host, args.port), Handler) as server:
+        server.allowed_hosts = args.allow_host
+        server.calibrator = Calibrator(config, args.draft)
+        server.logic = ServoLogic(server.calibrator, args.rules, RequestError)
+        server.camera = None
+        if args.camera is not None:
+            server.camera = Camera(args.camera, args.camera_width, args.camera_height, args.camera_fps,
+                                   args.models, server.logic.observe)
+            server.camera.start()
+        print(f"Servo 2040 WebUI 监听 {args.host}:{server.server_port}", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            if server.camera:
+                server.camera.close()
+            server.logic.close()
+            with server.calibrator.lock:
+                server.calibrator.disconnect()
+
+
+if __name__ == "__main__":
+    main()

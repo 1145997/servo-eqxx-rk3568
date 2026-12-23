@@ -1,0 +1,14 @@
+# Hexapod - dependances Python (pip, python3 systeme)
+# Versions validees sur JetPack 6.2 / Python 3.10.12 (2026-06-04).
+# Bornes basses choisies pour rester compatibles Python 3.12 (cible JetPack 7.2).
+
+PySide6>=6.8        # GUI Qt6 (valide 6.8.0.2)
+pyserial>=3.5       # serie Servo2040 (mode test direct)
+evdev>=1.7          # manette DS4/8BitDo (valide 1.6.1 ; >=1.7 pour wheels py3.12)
+
+# --- Optionnel : camera / vision (reecriture nvarguscamerasrc en cours) ---
+# opencv-python>=4.9   # fallback camera + vision future (valide 4.13.0.92)
+# GStreamer/PyGObject : via apt (python3-gi gstreamer1.0-*), cf. setup-jetson.sh
+
+# --- Optionnel : capteurs futurs (IMU/GPIO, non utilises par le code actuel) ---
+# Jetson.GPIO ; smbus2

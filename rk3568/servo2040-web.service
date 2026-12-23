@@ -1,0 +1,16 @@
+[Unit]
+Description=Servo 2040 WebUI and USB camera
+After=NetworkManager.service
+
+[Service]
+Type=simple
+User=ztl
+WorkingDirectory=/home/ztl/servo2040-rk3568
+EnvironmentFile=-/etc/default/servo2040-web
+ExecStart=/usr/bin/bash /home/ztl/servo2040-rk3568/rk3568/start.sh
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=8
+
+[Install]
+WantedBy=multi-user.target

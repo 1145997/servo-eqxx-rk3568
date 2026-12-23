@@ -17,8 +17,11 @@
 .vision-view { display: grid; place-items: center; aspect-ratio: 4/3; background: #1c2828; color: #e7eeee;
   border-radius: 12px; overflow: hidden; margin-block: 10px; }
 .vision-view img { width: 100%; height: 100%; object-fit: contain; }
+.vision-view img.is-mirrored { transform: scaleX(-1); }
 .vision-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
 .vision-controls label { font-size: 13px; font-weight: 700; }
+.mirror-control { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.mirror-control input { accent-color: var(--accent); }
 .vision-readings { display: grid; grid-template-columns: repeat(auto-fit, minmax(95px, 1fr)); gap: 6px; }
 .vision-readings div, .vision-rule { background: #f2f6f5; border-radius: 8px; padding: 8px; }
 .vision-readings dt, .vision-rule label { color: var(--muted); font-size: 12px; }
@@ -27,6 +30,35 @@
 .vision-rule label { display: grid; gap: 4px; }
 .vision-rule input, .vision-rule select { width: 100%; min-width: 0; font: inherit; color: var(--text); }
 .vision-rule button { align-self: end; }
+.logic-editor { display: grid; gap: 10px; margin-top: 14px; }
+.logic-palette { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; align-items: stretch; }
+.palette-block, .script-block { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; min-width: 0; }
+.palette-block { padding: 4px 7px; border-radius: 7px; font-size: 13px; font-weight: 700; }
+.palette-block select, .script-block select { flex: 1 1 130px; width: 130px; max-width: 100%; }
+.logic-palette button { cursor: grab; }
+.logic-palette button:active, .script-grip:active { cursor: grabbing; }
+.logic-workspace { min-height: 112px; padding: 12px; border: 1px solid #cfdedb; border-radius: 12px;
+  background: radial-gradient(#d7e2df 1px, transparent 1px) 0 0 / 11px 11px, #f5f8f7; }
+.logic-empty { margin: 22px auto; text-align: center; color: var(--muted); font-size: 13px; }
+.script-stack { margin: 0 0 14px; padding: 6px; border: 1px solid transparent; border-radius: 11px; }
+.script-stack:last-child { margin-bottom: 0; }
+.script-stack.is-selected { background: #ffffffc2; border-color: #b8ceca; }
+.script-stack.is-drop-target, .logic-workspace.is-drop-target { outline: 2px solid var(--accent); outline-offset: -2px; }
+.script-block { position: relative; width: fit-content; max-width: 100%; padding: 6px 9px; border-radius: 7px;
+  font-size: 13px; font-weight: 700; box-shadow: inset 0 -2px 0 #0002; }
+.event-block { background: #f4cd78; color: #392b12; }
+.condition-block { background: #bfdfb9; color: #173a26; }
+.action-block { background: #b7d6ff; color: #132e56; }
+.timing-block { background: #e3cdf6; color: #432854; }
+.script-stack .event-block { border-top-left-radius: 19px; }
+.script-stack .script-block + .script-block { margin-top: 2px; margin-left: 13px; }
+.script-stack .script-block + .script-block::before { content: ""; position: absolute; top: -3px; left: 13px;
+  width: 19px; height: 5px; border-radius: 0 0 3px 3px; background: inherit; }
+.script-block input { width: 68px; }
+.script-block [name="pose"] { flex: 0 1 118px; }
+.script-tools { display: flex; gap: 5px; align-items: center; margin: 7px 0 0 13px; }
+.script-tools button, button.script-grip { min-height: 27px; padding: 3px 8px; font-size: 12px; }
+button.script-grip { cursor: grab; }
 .follow-settings { margin-block: 14px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; }
 .follow-settings h3 { margin: 0; font-size: 16px; }
 .follow-settings-status { color: var(--muted); font-size: 13px; }

@@ -5,7 +5,7 @@
   const labels = {
     target_enter: "目标出现", target_lost: "目标丢失", Open_Palm: "张开手掌", Closed_Fist: "握拳",
     Victory: "胜利手势", Thumb_Up: "竖拇指", Thumb_Down: "拇指向下", Pointing_Up: "食指向上", ILoveYou: "我爱你手势",
-    any: "任意", target: "有目标", no_target: "无目标", left: "目标在左侧", center: "目标居中", right: "目标在右侧",
+    any: "任意", target: "有目标", no_target: "无目标", left: "目标在相机原图左侧", center: "目标居中", right: "目标在相机原图右侧",
     log: "记录事件", follow: "开始目标跟随", stop: "停止视觉动作", pose: "执行姿态",
   };
   const strategyNotes = {
@@ -22,6 +22,21 @@
   let followStartError = "";
   let streamRefresh = 0;
   let statusRequest = 0;
+  let selectedRule = null;
+  let draggedRule = null;
+  let dropTarget = null;
+  const limit = 12;
+  const blockType = "application/x-servo-logic-block";
+  const fields = {event: "events", condition: "conditions", action: "actions"};
+  const initialRule = {event: "Open_Palm", condition: "any", action: "log", cooldown: 2};
+  const rules = get("logic-rules");
+  const workspace = get("logic-workspace");
+  const palette = get("logic-palette");
+  const mirror = get("cv-mirror");
+  try {
+    mirror.checked = localStorage.getItem("servo2040:camera-mirror") !== "off";
+  } catch { }
+  get("cv-frame").classList.toggle("is-mirrored", mirror.checked);
 
   function fill(select, values, names = labels) {
     select.replaceChildren(...values.map(value => new Option(names[value] ?? value, value)));
@@ -123,7 +138,8 @@
       ? `${capture.width}×${capture.height} · CV ${capture.processed_fps.toFixed(1)} fps` : "—";
     const target = camera?.target;
     const handMode = camera?.mode === "hand";
-    const position = target?.x < 0.38 ? "左侧" : target?.x > 0.62 ? "右侧" : "中间";
+    const screenX = target && (mirror.checked ? 1 - target.x : target.x);
+    const position = screenX < 0.38 ? "画面左侧" : screenX > 0.62 ? "画面右侧" : "画面中间";
     const targetLabels = {hand: "手掌", person: "人物", object: target?.category || "物体", motion: "移动目标"};
     get("cv-target").textContent = target ? `${targetLabels[target.kind]} · ${position}${target.score ? ` · ${Math.round(target.score * 100)}%` : ""}`
       : handMode && camera.hand_count > 1 ? "正在区分多只手" : "无";
@@ -143,8 +159,16 @@
       : follow_start_issue || follow_status);
     renderFollowSettings();
     get("logic-stop").disabled = pending || !armed;
-    get("logic-add").disabled = pending || get("logic-rules").children.length >= 12;
-    get("logic-example").disabled = pending || get("logic-rules").children.length > 10;
+    get("logic-empty").hidden = Boolean(rules.childElementCount);
+    get("logic-example").disabled = pending || rules.childElementCount > limit - 2;
+    for (const control of palette.querySelectorAll("select, button")) {
+      control.disabled = pending || (control.id === "logic-add" && rules.childElementCount >= limit);
+    }
+    for (const row of rules.children) {
+      for (const control of row.querySelectorAll("input, select, button")) control.disabled = pending;
+      row.querySelector('[data-move="up"]').disabled = pending || !row.previousElementSibling;
+      row.querySelector('[data-move="down"]').disabled = pending || !row.nextElementSibling;
+    }
     get("logic-save").disabled = pending || !dirty;
     get("logic-event").disabled = pending;
     get("logic-simulate").disabled = pending;
@@ -155,43 +179,64 @@
     }));
   }
 
-  function addRule(data = {event: "Open_Palm", condition: "any", action: "log", cooldown: 2}) {
-    const row = document.createElement("div");
-    row.className = "vision-rule";
-    const entry = (name, control, key) => {
-      const label = document.createElement("label");
-      label.textContent = name;
-      control.name = key;
-      label.append(control);
-      row.append(label);
-      return label;
-    };
-    for (const [name, key, values] of [
-      ["当", "event", status.options.events], ["且", "condition", status.options.conditions],
-      ["执行", "action", status.options.actions],
-    ]) {
-      const select = document.createElement("select");
-      fill(select, values);
-      select.value = data[key];
-      entry(name, select, key);
+  function selectRule(row) {
+    selectedRule?.classList.remove("is-selected");
+    selectedRule = row;
+    selectedRule?.classList.add("is-selected");
+  }
+
+  function ruleEdited(row) {
+    selectRule(row);
+    dirty = true;
+    message("");
+    render();
+  }
+
+  function addRule(data) {
+    const row = document.createElement("article");
+    row.className = "script-stack";
+    row.setAttribute("role", "listitem");
+    row.innerHTML = `
+      <label class="script-block event-block">当 <select name="event" aria-label="触发事件"></select> 时</label>
+      <label class="script-block condition-block">如果 <select name="condition" aria-label="执行条件"></select></label>
+      <div class="script-block action-block">执行 <select name="action" aria-label="动作"></select>
+        <select name="pose" aria-label="姿态"></select></div>
+      <label class="script-block timing-block">冷却 <input name="cooldown" type="number" min="0.5" max="60" step="0.5" required> 秒</label>
+      <div class="script-tools">
+        <button type="button" class="script-grip" draggable="true" title="拖动整组积木">拖动</button>
+        <button type="button" data-move="up">上移</button>
+        <button type="button" data-move="down">下移</button>
+        <button type="button" data-remove>删除</button>
+      </div>`;
+    for (const [field, options] of Object.entries(fields)) {
+      const cell = row.querySelector(`[name="${field}"]`);
+      fill(cell, status.options[options]);
+      cell.value = data[field];
     }
-    const pose = document.createElement("select");
+    const pose = row.querySelector('[name="pose"]');
+    const action = row.querySelector('[name="action"]');
     fill(pose, Object.keys(status.poses), status.poses);
     if (data.pose) pose.value = data.pose;
-    const poseLabel = entry("姿态", pose, "pose");
-    const action = row.querySelector('[name="action"]');
-    const showPose = () => { poseLabel.hidden = action.value !== "pose"; };
-    action.addEventListener("change", showPose);
-    showPose();
-    const cooldown = document.createElement("input");
-    Object.assign(cooldown, {type: "number", min: 0.5, max: 60, step: 0.5, value: data.cooldown, required: true});
-    entry("冷却（秒）", cooldown, "cooldown");
-    const remove = document.createElement("button");
-    remove.type = "button";
-    remove.textContent = "删除";
-    remove.addEventListener("click", () => { row.remove(); dirty = true; render(); });
-    row.append(remove);
-    get("logic-rules").append(row);
+    function updatePose() { pose.hidden = action.value !== "pose"; }
+    action.addEventListener("input", updatePose);
+    updatePose();
+    row.querySelector('[name="cooldown"]').value = data.cooldown;
+    rules.append(row);
+    return row;
+  }
+
+  function insertBlock(field, value, row = null) {
+    if (pending || !Object.hasOwn(fields, field) || !status.options[fields[field]].includes(value)) return;
+    if (!row) {
+      if (rules.childElementCount >= limit) return message(`最多保存 ${limit} 条规则。`);
+      row = addRule({...initialRule, [field]: value});
+    } else {
+      const control = row.querySelector(`[name="${field}"]`);
+      control.value = value;
+      control.dispatchEvent(new Event("input", {bubbles: true}));
+      return;
+    }
+    ruleEdited(row);
   }
 
   async function update() {
@@ -205,7 +250,9 @@
       if (!loaded) {
         loaded = true;
         fill(get("logic-event"), status.options.events);
+        for (const [field, options] of Object.entries(fields)) fill(get(`palette-${field}`), status.options[options]);
         for (const rule of status.rules) addRule(rule);
+        selectRule(rules.firstElementChild);
       }
       if (!status.armed && !pending) token = undefined;
       render();
@@ -244,6 +291,11 @@
     act("mode", {mode: event.target.value}, null, cvFeedback);
   });
   get("cv-preview").addEventListener("click", () => {preview = !preview; render();});
+  mirror.addEventListener("change", () => {
+    get("cv-frame").classList.toggle("is-mirrored", mirror.checked);
+    try { localStorage.setItem("servo2040:camera-mirror", mirror.checked ? "on" : "off"); } catch { }
+    if (status) render();
+  });
   const followFeedback = text => { get("follow-settings-message").textContent = text; };
   get("follow-settings-form").addEventListener("input", () => {
     followDirty = true;
@@ -262,22 +314,95 @@
       return "已保存，下次跟随生效。";
     }, followFeedback);
   });
-  get("logic-add").addEventListener("click", () => {addRule(); dirty = true; render();});
-  get("logic-example").addEventListener("click", () => {
-    addRule({event: "Closed_Fist", condition: "any", action: "stop", cooldown: 2});
-    addRule({event: "Victory", condition: "target", action: "follow", cooldown: 3});
-    dirty = true;
-    render();
+  palette.addEventListener("click", event => {
+    const field = event.target.dataset.blockField;
+    if (field) insertBlock(field, get(`palette-${field}`).value, field === "event" ? null : selectedRule);
   });
-  get("logic-rules").addEventListener("input", () => {dirty = true; render();});
+  palette.addEventListener("dragstart", event => {
+    const field = event.target.dataset.blockField;
+    if (!field || event.target.disabled || pending) return event.preventDefault();
+    event.dataTransfer.setData(blockType, JSON.stringify({field, value: get(`palette-${field}`).value}));
+    event.dataTransfer.effectAllowed = "copy";
+  });
+  get("logic-example").addEventListener("click", () => {
+    addRule({event: "Victory", condition: "target", action: "follow", cooldown: 3});
+    ruleEdited(addRule({event: "Closed_Fist", condition: "any", action: "stop", cooldown: 2}));
+  });
+  rules.addEventListener("input", event => ruleEdited(event.target.closest(".script-stack")));
+  rules.addEventListener("focusin", event => selectRule(event.target.closest(".script-stack")));
+  rules.addEventListener("click", event => {
+    if (pending) return;
+    const row = event.target.closest(".script-stack");
+    if (!row) return;
+    if (event.target.hasAttribute("data-remove")) {
+      const next = row.nextElementSibling || row.previousElementSibling;
+      row.remove();
+      ruleEdited(next);
+    } else if (event.target.dataset.move === "up" && row.previousElementSibling) {
+      row.previousElementSibling.before(row);
+      ruleEdited(row);
+    } else if (event.target.dataset.move === "down" && row.nextElementSibling) {
+      row.nextElementSibling.after(row);
+      ruleEdited(row);
+    } else {
+      selectRule(row);
+    }
+  });
+  rules.addEventListener("dragstart", event => {
+    if (pending || !event.target.matches(".script-grip")) return event.preventDefault();
+    draggedRule = event.target.closest(".script-stack");
+    event.dataTransfer.setData("text/plain", "servo-logic-rule");
+    event.dataTransfer.effectAllowed = "move";
+  });
+  function markDrop(target) {
+    dropTarget?.classList.remove("is-drop-target");
+    dropTarget = target;
+    dropTarget?.classList.add("is-drop-target");
+  }
+  workspace.addEventListener("dragover", event => {
+    if (pending || !(draggedRule || event.dataTransfer.types.includes(blockType))) return;
+    event.preventDefault();
+    markDrop(event.target.closest(".script-stack") || workspace);
+    event.dataTransfer.dropEffect = draggedRule ? "move" : "copy";
+  });
+  workspace.addEventListener("dragleave", event => {
+    if (!workspace.contains(event.relatedTarget)) markDrop(null);
+  });
+  workspace.addEventListener("drop", event => {
+    if (pending || !(draggedRule || event.dataTransfer.types.includes(blockType))) return;
+    event.preventDefault();
+    markDrop(null);
+    const row = event.target.closest(".script-stack");
+    if (draggedRule) {
+      if (!row) rules.append(draggedRule);
+      else if (row !== draggedRule) {
+        const bounds = row.getBoundingClientRect();
+        if (event.clientY < bounds.top + bounds.height / 2) row.before(draggedRule);
+        else row.after(draggedRule);
+      }
+      ruleEdited(draggedRule);
+      draggedRule = null;
+    } else {
+      let block;
+      try { block = JSON.parse(event.dataTransfer.getData(blockType)); } catch { return; }
+      if (block) insertBlock(block.field, block.value, row);
+    }
+  });
+  get("logic-form").addEventListener("dragend", () => {
+    draggedRule = null;
+    markDrop(null);
+  });
   get("logic-form").addEventListener("submit", event => {
     event.preventDefault();
-    const rules = [...get("logic-rules").children].map(row => {
+    const program = [...rules.children].map(row => {
       const fields = Object.fromEntries([...row.querySelectorAll("select, input")].map(input => [input.name, input.value]));
       fields.cooldown = Number(fields.cooldown);
       return fields;
     });
-    act("rules", {rules}, () => {dirty = false;});
+    act("rules", {rules: program}, () => {
+      dirty = false;
+      return "规则已保存。";
+    });
   });
   get("logic-simulate").addEventListener("click", () => {
     if (dirty) return message("请先保存编辑中的规则。");

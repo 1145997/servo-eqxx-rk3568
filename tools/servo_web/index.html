@@ -86,10 +86,10 @@
             <label for="chica-style">风格</label>
             <select id="chica-style">
               <option value="-1">模式默认</option>
-              <option value="0">0</option><option value="1">1</option>
-              <option value="2">2</option><option value="3">3</option>
-              <option value="4">4</option><option value="5">5</option>
-              <option value="6">6</option><option value="7">7</option>
+              <option value="0">0 · 平稳</option><option value="1">1 · 横移与俯仰</option>
+              <option value="2">2 · 左右平移</option><option value="3">3 · 前后摆动与偏航</option>
+              <option value="4">4 · 踏步横摆</option><option value="5">5 · 横摆与转身</option>
+              <option value="6">6 · 平移摇摆</option><option value="7">7 · 机身摇摆</option>
             </select>
             <label><input type="checkbox" id="chica-crab"> 仅横行</label>
           </div>
@@ -171,6 +171,7 @@
           <label for="cv-mode">检测模式</label>
           <select id="cv-mode" disabled><option value="hand">手部跟踪</option><option value="person">人物跟踪</option><option value="object">物体跟踪</option><option value="motion">移动目标</option></select>
           <button type="button" id="cv-preview" disabled>暂停预览</button>
+          <label class="mirror-control"><input type="checkbox" id="cv-mirror" checked> 镜像预览</label>
         </div>
         <p class="panel-note" id="cv-backend-note"></p>
         <p class="panel-note" id="cv-message" role="status" hidden></p>
@@ -221,9 +222,21 @@
           <p class="panel-note follow-command" id="follow-command-state"></p>
         </form>
         <form id="logic-form">
-          <div id="logic-rules"></div>
+          <div class="logic-editor">
+            <div class="logic-palette" id="logic-palette" aria-label="积木库">
+              <label class="palette-block event-block"><span>事件</span><select id="palette-event" disabled></select></label>
+              <button type="button" id="logic-add" data-block-field="event" disabled draggable="true">添加事件</button>
+              <label class="palette-block condition-block"><span>条件</span><select id="palette-condition" disabled></select></label>
+              <button type="button" data-block-field="condition" disabled draggable="true">放入条件</button>
+              <label class="palette-block action-block"><span>动作</span><select id="palette-action" disabled></select></label>
+              <button type="button" data-block-field="action" disabled draggable="true">放入动作</button>
+            </div>
+            <div class="logic-workspace" id="logic-workspace" aria-label="积木工作区">
+              <p id="logic-empty" class="logic-empty">点击或拖入事件积木开始。</p>
+              <div id="logic-rules" role="list" aria-label="规则积木"></div>
+            </div>
+          </div>
           <div class="vision-controls">
-            <button type="button" id="logic-add" disabled>添加规则</button>
             <button type="button" id="logic-example" disabled>插入示例</button>
             <button type="submit" id="logic-save" disabled>保存规则</button>
           </div>

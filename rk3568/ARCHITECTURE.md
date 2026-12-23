@@ -26,7 +26,7 @@ flowchart LR
 | --- | --- | --- |
 | 服务入口 | `rk3568/start.sh`、`rk3568/servo2040-web.service` | 选择 V4L2 摄像头、加载运行环境并启动 WebUI。摄像头可通过 `CAMERA_DEVICE` 指定。 |
 | 页面 | `tools/servo_web/index.html`、`app.js`、`joystick.js`、`vision.js` | 关节校准、姿态、虚拟摇杆、预览、视觉授权和跟随参数。 |
-| HTTP 与步态 | `tools/servo2040_web.py`、`tools/servo2040_body_tests.json` | 提供 `/api/state`、`/api/drive-*`、`/api/vision` 和 `/api/vision/stream`。按选定的 Standard、Race 或 Offroad 计算步态，将关节动作映射为校准脉宽。步态线程的目标输出周期为 20 毫秒。 |
+| HTTP 与步态 | `tools/servo2040_web.py`、`tools/servo2040_body_tests.json`、`tools/servo2040_chica.py` | 提供 `/api/state`、`/api/drive-*`、`/api/vision` 和 `/api/vision/stream`。按摇杆设置使用原有帧步态或 Chica 实时步态，将关节动作映射为校准脉宽。步态线程的目标输出周期为 20 毫秒。 |
 | 摄像头与目标关联 | `tools/servo2040_vision.py` | 采集、推理调度、跨帧目标关联、手掌关键点平滑、MJPEG 编码。MediaPipe 提供手部、人物、物体和手势识别。RKNN 提供手部识别。移动区域使用 OpenCV 背景差分。 |
 | RKNN 手部推理 | `tools/servo_rknn/`、`models/vision/rknn/` | 掌框模型和 21 点手部模型由 RKNN Lite2 调用 NPU，OpenCV 和 NumPy 负责裁剪、坐标还原和候选框筛选。全画面未检出时，在上一目标附近或画面中央裁剪复检一次。切换后端时释放旧模型。 |
 | 跟随与规则 | `tools/servo2040_logic.py` | 维护视觉授权、目标进入和丢失状态。把目标方向与相对大小转换成摇杆轴，沿用虚拟摇杆的模式、速度倍率或 Race 系数。 |

@@ -3,12 +3,23 @@
 function readJoystickSettings() {
   const mode = document.getElementById("drive-mode").value;
   if (!mode) return null;
+  const settings = {mode};
   if (mode === "race") {
     const race_factor = document.getElementById("race-factor").valueAsNumber;
-    return race_factor >= 0.5 && race_factor <= 3 ? {mode, race_factor} : null;
+    if (!(race_factor >= 0.5 && race_factor <= 3)) return null;
+    settings.race_factor = race_factor;
+  } else {
+    const speed = Number(document.getElementById("drive-speed").value);
+    if (!(speed >= 0.5 && speed <= 1.5)) return null;
+    settings.speed = speed;
   }
-  const speed = Number(document.getElementById("drive-speed").value);
-  return speed >= 0.5 && speed <= 1.5 ? {mode, speed} : null;
+  if (document.getElementById("drive-engine").value === "chica") {
+    settings.engine = "chica";
+    settings.gait = document.getElementById("chica-gait").value;
+    settings.style = Number(document.getElementById("chica-style").value);
+    settings.crab = document.getElementById("chica-crab").checked;
+  }
+  return settings;
 }
 
 function createJoystick(onChange, onError, onRelease) {

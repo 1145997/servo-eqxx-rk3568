@@ -51,6 +51,13 @@
       <div class="drive-info">
         <h2 id="drive-title">虚拟摇杆</h2>
         <div class="drive-mode">
+          <label for="drive-engine">动作引擎</label>
+          <select id="drive-engine" disabled>
+            <option value="legacy">原有帧步态</option>
+            <option value="chica">Chica 实时步态</option>
+          </select>
+        </div>
+        <div class="drive-mode">
           <label for="drive-mode">行进模式</label>
           <select id="drive-mode" aria-describedby="drive-mode-description" disabled></select>
         </div>
@@ -70,6 +77,38 @@
           <span class="field-hint">0.5–3.0 · 调整步频</span>
         </div>
         <p id="drive-mode-description" hidden></p>
+        <div id="chica-settings" hidden>
+          <div class="drive-mode">
+            <label for="chica-gait">步态</label>
+            <select id="chica-gait"></select>
+          </div>
+          <div class="drive-mode">
+            <label for="chica-style">风格</label>
+            <select id="chica-style">
+              <option value="-1">模式默认</option>
+              <option value="0">0</option><option value="1">1</option>
+              <option value="2">2</option><option value="3">3</option>
+              <option value="4">4</option><option value="5">5</option>
+              <option value="6">6</option><option value="7">7</option>
+            </select>
+            <label><input type="checkbox" id="chica-crab"> 仅横行</label>
+          </div>
+          <form id="chica-action-form">
+            <div class="drive-mode">
+              <label for="chica-action">动作</label>
+              <select id="chica-action"></select>
+              <button type="submit" id="chica-action-start" disabled>执行</button>
+            </div>
+            <div class="vision-rule" id="chica-pose-inputs" hidden>
+              <label>左右（mm）<input name="x" type="number" min="-30" max="30" value="0" required></label>
+              <label>前后（mm）<input name="y" type="number" min="-30" max="30" value="0" required></label>
+              <label>升降（mm）<input name="z" type="number" min="-20" max="20" value="0" required></label>
+              <label>滚转（°）<input name="roll" type="number" min="-18" max="18" value="0" required></label>
+              <label>俯仰（°）<input name="pitch" type="number" min="-18" max="18" value="0" required></label>
+              <label>偏航（°）<input name="yaw" type="number" min="-22" max="22" value="0" required></label>
+            </div>
+          </form>
+        </div>
         <p id="drive-help">按住拖动控制平移，推得越远走得越快。松手回到所选模式的站姿，再切换模式。速度倍率只调整步频，不改变抬腿高度。选中摇杆后也可用方向键。</p>
         <div class="drive-turn" role="group" aria-label="原地转向">
           <button id="turn-left" type="button" disabled>按住左转</button>

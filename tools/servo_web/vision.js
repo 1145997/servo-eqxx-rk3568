@@ -88,7 +88,8 @@
     const drive = active.drive;
     const mode = [...get("drive-mode").options].find(option => option.value === drive.mode)?.text || drive.mode;
     const speed = drive.race_factor === undefined ? `速度倍率 ${drive.speed}×` : `Race 系数 ${drive.race_factor}`;
-    activeLine.textContent = `本次跟随 · ${activeName} · ${mode} · ${speed}`;
+    const engine = drive.engine === "chica" ? "Chica 实时步态" : "原有帧步态";
+    activeLine.textContent = `本次跟随 · ${activeName} · ${engine} · ${mode} · ${speed}`;
     const axes = [
       [command.x, "右移", "左移"], [command.y, "前进", "后退"], [command.turn, "左转", "右转"],
     ];

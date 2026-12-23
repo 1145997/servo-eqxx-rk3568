@@ -21,6 +21,7 @@ from servo2040_check import (
 )
 from servo2040_logic import ACTIONS, CONDITIONS, EVENTS, LogicError, ServoLogic
 from servo2040_vision import Camera, CameraConfigurationError
+import servo2040_chica as chica
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -141,6 +142,11 @@ class Calibrator:
         self.drive_run = None
         self.drive_status = ""
         self.body_library = self.load_body_library()
+        try:
+            self.chica_library = chica.load_library()
+        except (OSError, AttributeError) as error:
+            print(f"Chica runtime: {error}", flush=True)
+            self.chica_library = None
 
     def load_body_library(self):
         try:
@@ -211,6 +217,11 @@ class Calibrator:
             "body_status": self.body_status,
             "body_tests": [info for info, _ in self.body_library[3].values()],
             "drive_ready": bool(drive_profiles),
+            "chica_ready": self.chica_library is not None,
+            "chica_modes": [{"id": key, "label": label, "description": f"实时步态 · 速度因子 {speed:g}"}
+                            for key, (_, label, speed) in chica.Modes.items()],
+            "chica_gaits": [{"id": key, "label": label} for key, (_, label) in chica.Gait.items()],
+            "chica_actions": [{"id": key, "label": label} for key, (_, label) in chica.Actions.items()],
             "drive_modes": [
                 {"id": mode, "label": profile.label, "description": profile.description}
                 for mode, profile in drive_profiles.items()
@@ -470,11 +481,40 @@ class Calibrator:
         options = {"mode": payload.get("mode", "standard"), "speed": payload.get("speed", 1.0)}
         if "race_factor" in payload:
             options["race_factor"] = payload["race_factor"]
+        engine = payload.get("engine", "legacy")
+        if engine == "chica":
+            options.update(engine=engine, gait=payload.get("gait", "auto"),
+                           style=payload.get("style", -1), crab=payload.get("crab", False))
+            self.chica_cadence(**options)
+            return options
+        if engine != "legacy":
+            raise RequestError("请选择有效的动作引擎。")
         self.drive_profile(**options)
         return options
 
+    def chica_cadence(self, mode, speed, engine, gait, style, crab, race_factor=DEFAULT_RACE_FACTOR):
+        if not self.chica_library:
+            raise RequestError("Chica 实时引擎未安装。")
+        if not isinstance(mode, str) or mode not in chica.Modes:
+            raise RequestError("请选择有效的 Chica 行进模式。")
+        if not isinstance(gait, str) or gait not in chica.Gait or type(style) is not int or not -1 <= style <= 7:
+            raise RequestError("请选择有效的步态或步态风格。")
+        if type(crab) is not bool:
+            raise RequestError("横行模式设置无效。")
+        if type(speed) not in (int, float) or not MIN_DRIVE_SPEED <= speed <= MAX_DRIVE_SPEED:
+            raise RequestError("速度倍率须为 0.5–1.5。")
+        if race_factor is DEFAULT_RACE_FACTOR:
+            return chica.Modes[mode][2] * speed
+        if mode != "race" or type(race_factor) not in (int, float) or not MIN_RACE_FACTOR <= race_factor <= MAX_RACE_FACTOR:
+            raise RequestError("Race 系数须为 0.5–3.0，且只用于竞速模式。")
+        return race_factor
+
     def start_drive(self, mode="standard", speed=1.0, race_factor=DEFAULT_RACE_FACTOR,
-                    *, lease_seconds=DRIVE_TIMEOUT_SECONDS):
+                    *, lease_seconds=DRIVE_TIMEOUT_SECONDS, engine="legacy", gait="auto", style=-1, crab=False):
+        if engine == "chica":
+            options = {"mode": mode, "speed": speed, "engine": engine, "gait": gait, "style": style,
+                       "crab": crab, "race_factor": race_factor}
+            return self.start_chica(options, lease_seconds)
         profile, cadence = self.drive_profile(mode, speed, race_factor)
         labels, indices, scale, _, _ = self.body_library
         if self.port is None or not self.enabled or self.self_test:
@@ -490,6 +530,81 @@ class Calibrator:
         self.drive_status = f"等待摇杆输入（{profile.label}）。"
         Thread(target=self.run_drive, args=(run, current, channels, scale, profile), daemon=True).start()
         return run.token
+
+    def start_chica_action(self, payload):
+        action, pose = payload.get("action"), payload.get("pose", {})
+        if not isinstance(action, str) or action not in chica.Actions or not isinstance(pose, dict):
+            raise RequestError("请选择有效的 Chica 动作。")
+        for axis, limit in chica.PoseAxes.items():
+            value = pose.get(axis, 0)
+            if type(value) not in (int, float) or not -limit <= value <= limit:
+                raise RequestError(f"机身姿态的 {axis} 超出 ±{limit:g}。")
+        options = self.drive_options({**payload, "engine": "chica"})
+        self.start_chica(options, 12, action, pose)
+
+    def start_chica(self, options, lease_seconds, action=None, pose=None):
+        cadence = self.chica_cadence(**options)
+        if self.port is None or not self.enabled or self.self_test:
+            raise RequestError("请先连接并启用手动 PWM。")
+        if self.drive_run or self.body_run:
+            raise RequestError("请先等待当前动作结束。")
+        endpoints = self.calibration_endpoints(self.joints)
+        labels = [f"{leg}{joint}" for leg in ("L1", "L2", "L3", "R1", "R2", "R3") for joint in (1, 2, 3)]
+        channels = [(self.joints[label]["channel"] - 1, *endpoints[label]) for label in labels]
+        current = get_values(self.port, 0, CHANNEL_COUNT)
+        if any(not MIN_US <= pulse <= MAX_US for pulse in current):
+            raise RequestError("当前有舵机脉宽超出范围，请先检查设置。")
+        try:
+            motion = chica.ChicaMotion(self.chica_library, options, cadence, action, pose)
+        except RuntimeError as error:
+            raise RequestError(str(error)) from error
+        run = DriveRun(uuid4().hex, time.monotonic() + lease_seconds, cadence, lease_seconds)
+        self.drive_run = run
+        label = chica.Actions[action][1] if action else chica.Modes[options["mode"]][1]
+        self.drive_status = f"Chica · {label}"
+        Thread(target=self.run_chica, args=(run, current, channels, motion, label, action), daemon=True).start()
+        return run.token
+
+    def run_chica(self, run, current, channels, motion, label, action):
+        started = False
+        deadline = time.monotonic()
+        try:
+            while not run.cancelled.is_set():
+                with self.lock:
+                    if run.cancelled.is_set():
+                        return
+                    if not run.stopping and time.monotonic() >= run.deadline:
+                        if action:
+                            self.cancel_drive(f"Chica · {label}超时。")
+                            return
+                        run.stopping = "控制超时。"
+                    axes = (0.0, 0.0, 0.0) if run.stopping else run.axes
+                    started = started or bool(action) or any(axes)
+                    if started:
+                        try:
+                            frame, moving = motion.step(WALK_FRAME_SECONDS, axes)
+                        except RuntimeError as error:
+                            self.cancel_drive(str(error))
+                            return
+                        goal = calibrated_frame(frame, channels, chica.SCALE)
+                        if current != goal:
+                            current = next(ramp_frames(current, goal, POSE_PWM_STEP_US if action or run.stopping else WALK_PWM_STEP_US))
+                            set_values(self.port, 0, current)
+                            self.pulses = current
+                        if not moving and current == goal and (run.stopping or action):
+                            self.cancel_drive(f"Chica · {label}已结束。")
+                            return
+                    elif run.stopping:
+                        self.cancel_drive("Chica 遥控已结束。")
+                        return
+                deadline = wait_for_frame(run.cancelled, deadline, WALK_FRAME_SECONDS)
+        except (OSError, RuntimeError) as error:
+            with self.lock:
+                if not run.cancelled.is_set():
+                    self.handle_serial_error(error)
+                    self.drive_status = "Chica 因串口异常已中止。"
+        finally:
+            motion.close()
 
     def update_drive(self, payload, *, valid_until=None):
         run = self.drive_run
@@ -817,6 +932,8 @@ class Handler(BaseHTTPRequestHandler):
                     board.start_body_test("forward")
                 elif self.path == "/api/drive-start":
                     response = {"token": board.start_drive(**board.drive_options(payload))}
+                elif self.path == "/api/chica-action":
+                    board.start_chica_action(payload)
                 elif self.path == "/api/drive":
                     board.update_drive(payload)
                     response = {"ok": True}

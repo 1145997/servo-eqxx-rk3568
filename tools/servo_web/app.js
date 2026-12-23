@@ -22,10 +22,14 @@ let operation = 0;
 let verification = null;
 let lastLegTest = null;
 let midpointBasis = "";
+let raceFactorCustomized = false;
 const joystick = createJoystick(() => render(), (message) => showMessage(message, true), () => refresh());
 try {
   const factor = Number(localStorage.getItem("servo2040:race-factor"));
-  if (factor >= 0.5 && factor <= 3) ui["race-factor"].value = String(factor);
+  if (factor >= 0.5 && factor <= 3) {
+    ui["race-factor"].value = String(factor);
+    raceFactorCustomized = true;
+  }
 } catch {
   // The control also works when browser storage is disabled.
 }
@@ -65,10 +69,20 @@ function updateBodyChoices() {
 }
 
 function updateDriveMode(moving) {
-  const modes = board.drive_modes || [];
+  const engine = ui["drive-engine"];
+  const available = Boolean(board.chica_ready);
+  engine.options[1].disabled = !available;
+  if (engine.options[1].disabled) engine.value = "legacy";
+  engine.disabled = busy || moving || !available;
+  const native = engine.value === "chica";
+  const modes = (native ? board.chica_modes : board.drive_modes) || [];
   const choice = ui["drive-mode"];
-  if (!choice.options.length) {
+  if (choice.dataset.engine !== engine.value) {
+    const previous = choice.value;
     choice.replaceChildren(...modes.map((mode) => new Option(mode.label, mode.id)));
+    if (modes.some(mode => mode.id === previous)) choice.value = previous;
+    if (!raceFactorCustomized) ui["race-factor"].value = native ? "2" : "1.5";
+    choice.dataset.engine = engine.value;
   }
   const selectedMode = modes.find((mode) => mode.id === choice.value);
   choice.disabled = busy || moving || !selectedMode;
@@ -79,6 +93,17 @@ function updateDriveMode(moving) {
   ui["race-factor"].disabled = choice.disabled || !race;
   ui["drive-mode-description"].textContent = selectedMode?.description || "";
   ui["drive-mode-description"].hidden = !selectedMode;
+  ui["chica-settings"].hidden = !native;
+  if (native) {
+    for (const [id, items] of [["chica-gait", board.chica_gaits], ["chica-action", board.chica_actions]]) {
+      const select = ui[id];
+      if (!select.options.length) select.replaceChildren(...items.map(item => new Option(item.label, item.id)));
+      select.disabled = choice.disabled;
+    }
+    ui["chica-gait"].disabled = choice.disabled || choice.value === "quadruped";
+    ui["chica-style"].disabled = ui["chica-crab"].disabled = choice.disabled;
+    ui["chica-pose-inputs"].hidden = ui["chica-action"].value !== "pose";
+  }
   return selectedMode;
 }
 
@@ -257,6 +282,7 @@ function render(updatePulse = false) {
   const canDrive = mode && validFactor && manualReady && !missingBody.length && !busy
     && !verification && !board.body_running && (!board.drive_running || joystick.active());
   joystick.enable(!!canDrive);
+  ui["chica-action-start"].disabled = !canDrive || moving || ui["drive-engine"].value !== "chica";
   let driveStatus = board.drive_status;
   if (!mode) driveStatus = "无法读取遥控步态。";
   else if (!validFactor) driveStatus = "请设置 0.5–3.0 的 Race 系数。";
@@ -451,11 +477,23 @@ ui["self-test"].addEventListener("click", () => {
 ui["body-choice"].addEventListener("change", () => render());
 ui["body-test"].addEventListener("click", () => act("body-test", { test: ui["body-choice"].value }));
 ui["drive-mode"].addEventListener("change", () => render());
+ui["drive-engine"].addEventListener("change", () => render());
 ui["drive-speed"].addEventListener("change", () => render());
 ui["race-factor"].addEventListener("input", () => render());
 ui["race-factor"].addEventListener("change", () => {
   if (!ui["race-factor"].validity.valid) return;
+  raceFactorCustomized = true;
   try { localStorage.setItem("servo2040:race-factor", ui["race-factor"].value); } catch { }
+});
+ui["chica-action"].addEventListener("change", () => render());
+ui["chica-action-form"].addEventListener("submit", event => {
+  event.preventDefault();
+  const settings = readJoystickSettings();
+  if (settings?.engine !== "chica") return;
+  const action = ui["chica-action"].value;
+  const fields = ui["chica-pose-inputs"].querySelectorAll("input");
+  const pose = action === "pose" ? Object.fromEntries([...fields].map(input => [input.name, input.valueAsNumber])) : {};
+  act("chica-action", {...settings, action, pose});
 });
 async function applyRingPose(angle) {
   const ring = Number(ui["ring-pose"].value);

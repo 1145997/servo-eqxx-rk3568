@@ -45,6 +45,7 @@ SERVO_DRAFT="$PWD/build/phone-calibration-backup.json" bash rk3568/start.sh
 ## 摄像头与规则
 
 板上进程、数据流和各模块见 [RK3568 上位机架构](ARCHITECTURE.md)。
+摇杆和视觉跟随可在原有帧步态和 Chica 实时引擎之间切换。 [动作引擎与构建说明](CHICA_RUNTIME.md)
 
 - 在**摄像头与 CV → 识别后端**中选择 **MediaPipe · CPU** 或 **RKNN · NPU**。切换会释放旧模型、停止视觉动作并清除跟随目标，摄像头保持连接。刷新页面会回读当前后端，服务启动时默认 MediaPipe。
 - **RKNN** 使用手掌检测和 21 点手部关键点接入跟手。人物、物体跟踪和手势识别使用 **MediaPipe**。两个后端都可选择 OpenCV 的移动目标。RKNN 后端缺少依赖或模型时，选项会显示为不可用。

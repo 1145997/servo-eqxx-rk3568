@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wi-Fi 配网 · Servo 2040</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/network.js" defer></script>
+</head>
+<body>
+  <main class="shell network-shell">
+    <header class="page-header">
+      <div><p class="device-name">Servo 2040</p><h1>Wi-Fi 配网</h1></div>
+      <a id="control-link" class="button" href="http://192.168.77.1:8765/">返回控制台</a>
+    </header>
+    <section class="card network-card" aria-labelledby="network-title">
+      <div class="section-heading">
+        <h2 id="network-title">无线状态</h2>
+        <span class="channel-tag" id="network-state">读取中</span>
+      </div>
+      <dl class="network-readings">
+        <div><dt>当前 Wi-Fi</dt><dd id="network-current">—</dd></div>
+        <div><dt>已配置网络</dt><dd id="network-preferred">—</dd></div>
+        <div><dt>备用热点</dt><dd id="network-hotspot">—</dd></div>
+      </dl>
+      <p class="panel-note" id="network-detail" role="status"></p>
+    </section>
+    <section class="card network-card" aria-labelledby="join-title">
+      <h2 id="join-title">连接 Wi-Fi</h2>
+      <form id="network-form" class="network-form">
+        <div class="network-ssid-row">
+          <label>Wi-Fi 名称<input name="ssid" list="network-list" maxlength="32" autocomplete="off" required></label>
+          <datalist id="network-list"></datalist>
+          <button id="network-scan" type="button">刷新列表</button>
+        </div>
+        <label>Wi-Fi 密码<input name="password" type="password" autocomplete="new-password" maxlength="64" placeholder="开放网络留空"></label>
+        <label>配网密钥<input name="key" type="password" autocomplete="off" maxlength="64" required></label>
+        <label class="network-check"><input name="hidden" type="checkbox"> 隐藏 Wi-Fi</label>
+        <div class="vision-controls">
+          <button class="primary" type="submit" id="network-submit">保存并连接</button>
+          <span id="network-result" role="status"></span>
+        </div>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

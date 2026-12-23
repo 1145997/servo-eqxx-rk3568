@@ -3,6 +3,9 @@
 const ui = Object.fromEntries(
   [...document.querySelectorAll("[id]")].map((element) => [element.id, element]),
 );
+const wifiUrl = new URL("/", location.href);
+wifiUrl.port = "8766";
+ui["wifi-link"].href = wifiUrl.href;
 const rings = [...document.querySelectorAll("[data-ring]")];
 const nudges = [...document.querySelectorAll("[data-delta]")];
 const quickPulses = [...document.querySelectorAll("[data-quick-pulse]")];

@@ -1,0 +1,20 @@
+[Unit]
+Description=Servo 2040 Wi-Fi provisioning and fallback AP
+Wants=NetworkManager.service
+After=NetworkManager.service
+
+[Service]
+User=root
+Group=ztl
+RuntimeDirectory=servo2040-network
+RuntimeDirectoryMode=0750
+StateDirectory=servo2040-network
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/servo2040-network.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

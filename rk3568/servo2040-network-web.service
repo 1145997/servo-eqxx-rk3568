@@ -1,0 +1,16 @@
+[Unit]
+Description=Servo 2040 Wi-Fi setup WebUI
+Wants=servo2040-network.service
+After=servo2040-network.service
+
+[Service]
+User=ztl
+WorkingDirectory=/home/ztl/servo2040-rk3568
+ExecStart=/usr/bin/python3 /home/ztl/servo2040-rk3568/tools/servo2040_wifi_web.py --host 0.0.0.0
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

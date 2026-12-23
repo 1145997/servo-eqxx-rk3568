@@ -22,6 +22,23 @@ bash rk3568/start.sh
 
 在同一局域网的浏览器打开 `http://RK3568的IP:8765/`。网页启动后可以先看摄像头，再从校准区连接 Servo 2040。PWM 初始关闭。WebUI 可通过局域网直接访问，适合放在自己的调试网络中。
 
+## Wi-Fi 配网和备用热点
+
+在控制台顶部点 **Wi-Fi 配网**，进入独立的 `8766` 端口。支持通过列表或手动输入连接个人版 WPA Wi-Fi，也可连接开放网络。连接成功的条件是关联到所配置网络并取得 IPv4 地址，局域网可直接访问控制台。
+
+启动时先等系统连接约 25 秒。目标 Wi-Fi 连不上时，板卡开放 `Servo2040-XXXX` 备用热点。连接热点后，可打开 `http://192.168.77.1:8766/` 配网或 `http://192.168.77.1:8765/` 进入控制台。热点密码同时用作配网页密钥，保存在板卡的 `/var/lib/servo2040-network/setup-key`。网页状态和日志只显示网络名称、地址和连接状态。
+
+驱动支持并发时，备用热点通过 `servoap0` 启动，主接口 `wlan0` 继续重试目标 Wi-Fi。目标网络恢复后，备用热点保留约 20 秒再关闭。虚拟接口启动失败时，板卡用 `wlan0` 提供备用热点，可通过配网页重新尝试连接。
+
+在已运行 RK3568 WebUI 的板卡上，可按以下命令安装配网服务。系统需安装 NetworkManager、`iw`、`dnsmasq-base`、`python3-dbus`。
+
+```bash
+sudo install -D -m 0644 rk3568/servo2040-network.py /usr/local/libexec/servo2040-network.py
+sudo install -m 0644 rk3568/servo2040-network.service rk3568/servo2040-network-web.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now servo2040-network.service servo2040-network-web.service
+```
+
 在 Ubuntu 20.04 上，用 `PYTHON_BIN=/实际路径/bin/python3.11 bash rk3568/setup.sh` 指定独立的 Python。安装离线 wheel 时再设置 `WHEELHOUSE=/存放ARM64安装包的目录`。这套环境放在工程自己的虚拟环境中。
 
 在定昌默认账号 `ztl` 上，可将工程放在 `/home/ztl/servo2040-rk3568`，用以下命令安装后台服务：

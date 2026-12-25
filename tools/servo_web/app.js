@@ -214,15 +214,16 @@ function render(updatePulse = false) {
   const sample = board.samples[selected] || {};
   const count = Object.values(board.samples).filter(completed).length;
   const driving = !!board.drive_running || joystick.active();
-  const moving = !!verification || !!board.body_running || driving;
+  const programOwned = Boolean(window.servoProgramJoystick?.owned());
+  const moving = programOwned || !!verification || !!board.body_running || driving;
   const [minimum, maximum] = board.limits;
   const saved = setpoint(selected);
   const middle = midpoint(selected);
 
   ui.port.disabled = busy || !!board.port;
   ui.connect.textContent = board.port ? "断开" : "连接";
-  ui.connect.disabled = busy || moving || (!board.port && !ui.port.value);
-  ui.enable.disabled = busy || !board.port || board.enabled || board.self_test;
+  ui.connect.disabled = busy || (moving && !(programOwned && board.port)) || (!board.port && !ui.port.value);
+  ui.enable.disabled = busy || programOwned || !board.port || board.enabled || board.self_test;
   ui["self-test"].disabled = busy || moving || !board.port || !board.supports_self_test;
   ui["self-test"].textContent = board.self_test ? "退出自检" : "启动自检";
   ui["self-test"].title = board.self_test
@@ -231,6 +232,7 @@ function render(updatePulse = false) {
   ui.stop.disabled = !board.port || (verification ? verification.controller.signal.aborted : busy);
   ui.status.dataset.enabled = String(board.enabled || !!board.self_test);
   if (!board.port) ui.status.textContent = "串口未连接";
+  else if (programOwned) ui.status.textContent = "Blockly 程序控制中";
   else if (board.self_test) ui.status.textContent = "板端自检中";
   else ui.status.textContent = board.enabled ? "PWM 已启用" : "PWM 已停止";
 
@@ -282,12 +284,13 @@ function render(updatePulse = false) {
   const missingBody = Object.keys(board.joints).filter((name) => !completed(board.samples[name]));
   const mode = updateDriveMode(moving);
   const validFactor = mode?.id !== "race" || ui["race-factor"].validity.valid;
-  const canDrive = mode && validFactor && manualReady && !missingBody.length && !busy
+  const canDrive = !programOwned && mode && validFactor && manualReady && !missingBody.length && !busy
     && !verification && !board.body_running && (!board.drive_running || joystick.active());
   joystick.enable(!!canDrive);
   ui["chica-action-start"].disabled = !canDrive || moving || ui["drive-engine"].value !== "chica";
   let driveStatus = board.drive_status;
-  if (!mode) driveStatus = "无法读取遥控步态。";
+  if (programOwned) driveStatus = window.servoProgramJoystick.active() ? "摇杆输入已交给 Blockly 程序。" : "Blockly 程序正在控制机器人。";
+  else if (!mode) driveStatus = "无法读取遥控步态。";
   else if (!validFactor) driveStatus = "请设置 0.5–3.0 的 Race 系数。";
   else if (missingBody.length) driveStatus = `待校准 ${missingBody.join("、")}`;
   else if (!board.port) driveStatus = "请先连接 Servo 2040。";

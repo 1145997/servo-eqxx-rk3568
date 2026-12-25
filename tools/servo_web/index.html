@@ -8,6 +8,12 @@
   <script src="/joystick.js" defer></script>
   <script src="/app.js" defer></script>
   <script src="/vision.js" defer></script>
+  <script src="/blockly/blockly_compressed.js" defer></script>
+  <script src="/blockly/blocks_compressed.js" defer></script>
+  <script src="/blockly/javascript_compressed.js" defer></script>
+  <script src="/blockly/msg/zh-hans.js" defer></script>
+  <script src="/program_blocks.js" defer></script>
+  <script src="/program.js" defer></script>
 </head>
 <body>
   <main class="shell">
@@ -17,6 +23,7 @@
         <h1>舵机手动校准</h1>
       </div>
       <div class="header-actions">
+        <a class="button" href="#program-title">积木编程</a>
         <a id="wifi-link" class="button" href="http://192.168.77.1:8766/">Wi-Fi 配网</a>
         <a id="export" class="button primary" href="/api/export" aria-disabled="true">导出上位机配置</a>
       </div>
@@ -188,7 +195,7 @@
 
       <section class="card vision-panel" aria-labelledby="logic-title">
         <div class="section-heading">
-          <h2 id="logic-title">低代码逻辑</h2>
+          <h2 id="logic-title">手动视觉跟随</h2>
           <span class="channel-tag" id="logic-state">动作未授权</span>
         </div>
         <div class="vision-controls">
@@ -224,35 +231,51 @@
           <p class="panel-note" id="follow-settings-active"></p>
           <p class="panel-note follow-command" id="follow-command-state"></p>
         </form>
-        <form id="logic-form">
-          <div class="logic-editor">
-            <div class="logic-palette" id="logic-palette" aria-label="积木库">
-              <label class="palette-block event-block"><span>事件</span><select id="palette-event" disabled></select></label>
-              <button type="button" id="logic-add" data-block-field="event" disabled draggable="true">添加事件</button>
-              <label class="palette-block condition-block"><span>条件</span><select id="palette-condition" disabled></select></label>
-              <button type="button" data-block-field="condition" disabled draggable="true">放入条件</button>
-              <label class="palette-block action-block"><span>动作</span><select id="palette-action" disabled></select></label>
-              <button type="button" data-block-field="action" disabled draggable="true">放入动作</button>
-            </div>
-            <div class="logic-workspace" id="logic-workspace" aria-label="积木工作区">
-              <p id="logic-empty" class="logic-empty">点击或拖入事件积木开始。</p>
-              <div id="logic-rules" role="list" aria-label="规则积木"></div>
-            </div>
-          </div>
-          <div class="vision-controls">
-            <button type="button" id="logic-example" disabled>插入示例</button>
-            <button type="submit" id="logic-save" disabled>保存规则</button>
-          </div>
-        </form>
-        <div class="vision-controls">
-          <label for="logic-event">模拟事件</label>
-          <select id="logic-event" disabled></select>
-          <button type="button" id="logic-simulate" disabled>模拟触发</button>
-        </div>
-        <p class="panel-note" id="logic-message" role="status"></p>
-        <ul id="logic-log" class="vision-log" aria-label="触发记录"></ul>
       </section>
     </div>
+
+    <section class="card program-panel" aria-labelledby="program-title">
+      <div class="section-heading">
+        <h2 id="program-title">Blockly 积木编程</h2>
+        <span id="program-owner" class="channel-tag">手动控制</span>
+      </div>
+      <div class="program-bar">
+        <label>工程名 <input id="program-name" maxlength="80" value="六足机器人"></label>
+        <button id="program-save" type="button">保存到板端</button>
+        <button id="program-save-copy" type="button" hidden>另存为</button>
+        <button id="program-new" type="button">新建</button>
+      </div>
+      <div class="program-bar">
+        <label class="program-library-label">板端工程库
+          <select id="program-library"><option value="">正在读取工程</option></select>
+        </label>
+        <button id="program-load" type="button" disabled>打开</button>
+        <label class="button program-import">导入<input id="program-import" type="file" accept=".json,application/json"></label>
+        <button id="program-export" type="button">导出工程</button>
+        <button id="program-export-code" type="button">导出代码</button>
+      </div>
+      <div class="program-bar">
+        <button id="program-block-view" type="button" aria-pressed="true">积木</button>
+        <button id="program-code-view" type="button" aria-pressed="false">JavaScript</button>
+        <label>运行方式
+          <select id="program-mode"><option value="simulate">模拟</option><option value="robot">控制机器人</option></select>
+        </label>
+        <button class="primary" id="program-run" type="button">运行</button>
+        <button id="program-debug" type="button">调试</button>
+        <button id="program-pause" type="button" disabled>暂停</button>
+        <button id="program-breakpoint" type="button">切换断点</button>
+        <button id="program-step" type="button" disabled>单步</button>
+        <button class="danger" id="program-stop" type="button" disabled>停止程序</button>
+        <button id="program-manual" type="button" disabled>切回手动</button>
+      </div>
+      <p class="panel-note" id="program-status" role="status">把指令接到「程序启动时」或其他事件积木下。控制机器人期间请保持此页面打开。</p>
+      <div id="program-workspace" aria-label="Blockly 工作区"></div>
+      <textarea id="program-code" readonly spellcheck="false" aria-label="生成的 JavaScript" hidden></textarea>
+      <div class="program-output">
+        <div><h3>运行日志</h3><pre id="program-log" tabindex="0"></pre></div>
+        <div><h3>任务</h3><pre id="program-tasks" tabindex="0">—</pre></div>
+      </div>
+    </section>
 
     <div class="workspace">
       <section class="card joint-panel" aria-labelledby="joints-title">

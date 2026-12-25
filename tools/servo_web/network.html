@@ -23,6 +23,7 @@
         <div><dt>已配置网络</dt><dd id="network-preferred">—</dd></div>
         <div><dt>备用热点</dt><dd id="network-hotspot">—</dd></div>
       </dl>
+      <button type="button" id="network-ap-toggle" disabled>开启 AP</button>
       <p class="panel-note" id="network-detail" role="status"></p>
     </section>
     <section class="card network-card" aria-labelledby="join-title">
@@ -34,7 +35,7 @@
           <button id="network-scan" type="button">刷新列表</button>
         </div>
         <label>Wi-Fi 密码<input name="password" type="password" autocomplete="new-password" maxlength="64" placeholder="开放网络留空"></label>
-        <label>配网密钥<input name="key" type="password" autocomplete="off" maxlength="64" required></label>
+        <label id="network-key-label">配网密钥<input name="key" type="password" autocomplete="off" maxlength="64" required></label>
         <label class="network-check"><input name="hidden" type="checkbox"> 隐藏 Wi-Fi</label>
         <div class="vision-controls">
           <button class="primary" type="submit" id="network-submit">保存并连接</button>

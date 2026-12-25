@@ -14,7 +14,8 @@ flowchart LR
         Serial[USB CDC 串口]
         Browser <-->|HTTP 和 MJPEG| HTTP
         Frames --> Vision --> Logic --> Drive --> Serial
-        HTTP -->|摇杆和校准| Drive
+        Browser -->|Blockly 运行时与控制租约| HTTP
+        HTTP -->|程序 API、摇杆和校准| Drive
         HTTP -->|视觉授权与配置| Logic
         Vision -->|标注画面与识别状态| HTTP
     end
@@ -29,7 +30,8 @@ flowchart LR
 | HTTP 与步态 | `tools/servo2040_web.py`、`tools/servo2040_body_tests.json`、`tools/servo2040_chica.py` | 提供 `/api/state`、`/api/drive-*`、`/api/vision` 和 `/api/vision/stream`。按摇杆设置使用原有帧步态或 Chica 实时步态，将关节动作映射为校准脉宽。步态线程的目标输出周期为 20 毫秒。 |
 | 摄像头与目标关联 | `tools/servo2040_vision.py` | 采集、推理调度、跨帧目标关联、手掌关键点平滑、MJPEG 编码。MediaPipe 提供手部、人物、物体和手势识别。RKNN 提供手部识别。移动区域使用 OpenCV 背景差分。 |
 | RKNN 手部推理 | `tools/servo_rknn/`、`models/vision/rknn/` | 掌框模型和 21 点手部模型由 RKNN Lite2 调用 NPU，OpenCV 和 NumPy 负责裁剪、坐标还原和候选框筛选。全画面未检出时，在上一目标附近或画面中央裁剪复检一次。切换后端时释放旧模型。 |
-| 跟随与规则 | `tools/servo2040_logic.py` | 维护视觉授权、目标进入和丢失状态。把目标方向与相对大小转换成摇杆轴，沿用虚拟摇杆的模式、速度倍率或 Race 系数。 |
+| 视觉跟随 | `tools/servo2040_logic.py` | 维护视觉授权、目标进入和丢失状态。把目标方向与相对大小转换成摇杆轴，沿用虚拟摇杆的模式、速度倍率或 Race 系数。 |
+| Blockly 编程 | tools/servo_web/program*.js、tools/servo2040_program.py | 浏览器隔离运行 JavaScript，板端提供机器人 API、视觉事件和独占控制租约。 |
 | 下位机协议 | `tools/servo2040_check.py` | 通过 pySerial 向 Servo 2040 批量发送脉宽并读取通道状态。Servo 2040 输出各路 PWM。 |
 
 ## 手部距离和漏检
@@ -43,7 +45,6 @@ flowchart LR
 | 位置 | 内容 |
 | --- | --- |
 | `build/servo-calibration-draft.json` | 各关节的校准记录和中位 |
-| `build/vision-rules.json` | 低代码规则 |
 | `build/vision-rules-follow.json` | 跟随策略与手掌停步参考 |
 | `models/vision/` | MediaPipe 模型和 RK3568 的 RKNN 模型 |
 | `/etc/default/servo2040-web` | 可选的服务环境参数，例如 `CAMERA_DEVICE`、`WEB_PORT` |

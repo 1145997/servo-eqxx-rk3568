@@ -2,6 +2,7 @@
 
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from ipaddress import ip_address, ip_network
 import json
 from pathlib import Path
 import socket
@@ -9,6 +10,8 @@ import socket
 
 STATIC = Path(__file__).resolve().parent / "servo_web"
 SOCKET = "/run/servo2040-network/control.sock"
+AP_ADDRESS = "192.168.77.1"
+AP_SUBNET = ip_network("192.168.77.0/24")
 FILES = {
     "/": ("network.html", "text/html; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
@@ -47,11 +50,16 @@ class Handler(BaseHTTPRequestHandler):
     def json(self, status, data):
         self.respond(status, "application/json; charset=utf-8", json.dumps(data, ensure_ascii=False).encode())
 
+    def from_hotspot(self):
+        return self.connection.getsockname()[0] == AP_ADDRESS and ip_address(self.client_address[0]) in AP_SUBNET
+
     def forward(self, packet):
         try:
             result = query(packet)
         except (OSError, ValueError):
             return self.json(503, {"error": "配网服务暂未就绪。"})
+        if packet["action"] == "state":
+            result["setup_key_required"] = not self.from_hotspot()
         self.json(400 if "error" in result else 202 if result.get("accepted") else 200, result)
 
     def do_GET(self):
@@ -69,7 +77,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.allowed() or self.headers.get("Sec-Fetch-Site") == "cross-site":
             return self.json(403, {"error": "请从配网页提交设置。"})
-        if self.path != "/api/network":
+        action = {"/api/network": "configure", "/api/hotspot": "hotspot"}.get(self.path)
+        if action is None:
             return self.json(404, {"error": "页面不存在。"})
         self.connection.settimeout(5)
         try:
@@ -81,7 +90,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
         except (ValueError, OSError):
             return self.json(400, {"error": "配网参数无效。"})
-        self.forward({**packet, "action": "configure"})
+        self.forward({**packet, "action": action, "from_ap": self.from_hotspot()})
 
 
 def main():

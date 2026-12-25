@@ -4,8 +4,10 @@ import argparse
 import copy
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import cycle
 import json
 import math
+import mimetypes
 from pathlib import Path
 import signal
 from threading import Event, RLock, Thread
@@ -19,7 +21,9 @@ from servo2040_check import (
     CHANNEL_COUNT, RELAY, SELF_TEST_MODE,
     get_values, set_pulse_and_read_back, set_value, set_values,
 )
-from servo2040_logic import ACTIONS, CONDITIONS, EVENTS, LogicError, ServoLogic
+from servo2040_logic import LogicError, ServoLogic
+from servo2040_program import ProgramControl
+from servo2040_projects import PROJECT_API, REQUEST_LIMIT, ProjectError, ProjectLibrary
 from servo2040_vision import Camera, CameraConfigurationError
 import servo2040_chica as chica
 
@@ -33,7 +37,7 @@ BODY_FRAME_SECONDS = 0.04
 WALK_FRAME_SECONDS = 0.02
 WALK_PWM_STEP_US = 60
 POSE_PWM_STEP_US = 20
-DRIVE_TIMEOUT_SECONDS = 0.45
+DRIVE_TIMEOUT_SECONDS = 0.9
 MIN_DRIVE_SPEED, MAX_DRIVE_SPEED = 0.5, 1.5
 MIN_RACE_FACTOR, MAX_RACE_FACTOR = 0.5, 3.0
 DEFAULT_RACE_FACTOR = object()
@@ -54,6 +58,7 @@ class DriveRun:
     lease_seconds: float = DRIVE_TIMEOUT_SECONDS
     axes: tuple = (0.0, 0.0, 0.0)
     stopping: str = ""
+    last_sample: int = -1
     cancelled: Event = field(default_factory=Event)
 
 
@@ -321,7 +326,7 @@ class Calibrator:
         self.pulses[index] = current
         return current
 
-    def move(self, payload):
+    def move(self, payload, *, cancelled=None):
         index = self.index(payload.get("joint"))
         current = self.read_joint(index)
         if "delta" in payload:
@@ -337,8 +342,13 @@ class Calibrator:
             raise RequestError(f"当前回读 {current} µs 超出这批舵机的校准范围。")
         step = 20 if pulse > current else -20
         for waypoint in range(current + step, pulse, step):
+            if cancelled and cancelled():
+                raise RequestError("舵机动作已中断。")
             set_value(self.port, index, waypoint)
+            self.pulses[index] = waypoint
             time.sleep(0.03)
+        if cancelled and cancelled():
+            raise RequestError("舵机动作已中断。")
         set_pulse_and_read_back(self.port, index + 1, pulse, show=False)
         self.pulses[index] = pulse
 
@@ -370,7 +380,7 @@ class Calibrator:
             raise RequestError("联动角度须为 −45° 到 +45° 的整数。")
         self.move_group((f"{leg}{ring}" for leg in self.config), angle, f"第 {ring} 圈")
 
-    def move_group(self, labels, angle, name):
+    def move_group(self, labels, angle, name, *, cancelled=None):
         if self.port is None or not self.enabled or self.self_test:
             raise RequestError("请先连接并启用手动 PWM。")
         targets = {}
@@ -385,7 +395,10 @@ class Calibrator:
             raise RequestError(f"{name}有一路脉宽超出范围，请先检查当前设置。")
         goal = [targets.get(first + offset, pulse) for offset, pulse in enumerate(current)]
         for frame in ramp_frames(current, goal):
+            if cancelled and cancelled():
+                raise RequestError("舵机动作已中断。")
             set_values(self.port, first, frame)
+            self.pulses[first:first + count] = frame
             if frame != goal:
                 time.sleep(0.03)
         actual = get_values(self.port, first, count)
@@ -393,7 +406,7 @@ class Calibrator:
             raise RuntimeError(f"{name}脉宽回读不一致：设定 {goal}，回读 {actual}")
         self.pulses[first:first + count] = actual
 
-    def start_body_test(self, selection):
+    def start_body_test(self, selection, *, repeat=False):
         labels, indices, scale, motions, _ = self.body_library
         if not motions:
             raise RequestError("无法读取全身测试动作库。")
@@ -403,6 +416,8 @@ class Calibrator:
             raise RequestError("请先连接并启用手动 PWM。")
         endpoints = self.calibration_endpoints(self.joints)
         info, frames = motions[selection]
+        if repeat and (info["locomotion"] or len(frames) < 2):
+            raise RequestError("待机循环需使用原地动作组。")
         channels = [(index, *endpoints[label]) for label, index in zip(labels, indices)]
         targets = [calibrated_frame(frame, channels, scale) for frame in frames]
         current = get_values(self.port, 0, CHANNEL_COUNT)
@@ -412,7 +427,7 @@ class Calibrator:
         run = Event()
         self.body_run = run
         self.body_status = "正在进入标准站姿…"
-        Thread(target=self.run_body_test, args=(run, info, current, targets), daemon=True).start()
+        Thread(target=self.run_body_test, args=(run, info, current, targets, repeat), daemon=True).start()
 
     def cancel_body_test(self, status):
         if self.body_run is not None:
@@ -420,7 +435,7 @@ class Calibrator:
             self.body_run = None
             self.body_status = status
 
-    def run_body_test(self, run, info, current, targets):
+    def run_body_test(self, run, info, current, targets, repeat=False):
         label = info["label"]
         walking = info["locomotion"]
         playback_period = WALK_FRAME_SECONDS if walking else BODY_FRAME_SECONDS
@@ -429,7 +444,10 @@ class Calibrator:
         for start, goal in zip(targets, targets[1:]):
             playback.extend(ramp_frames(start, goal, playback_step))
         stages = [("正在进入标准站姿…", ramp_frames(current, targets[0]), targets[0], BODY_FRAME_SECONDS)]
-        if playback:
+        if repeat:
+            # The playback ends at the first pose. Its next frame already leaves that pose.
+            stages.append((f"正在循环 {label}…", cycle(playback), targets[-1], playback_period))
+        elif playback:
             stages.append((f"正在测试 {label}…", playback, targets[-1], playback_period))
         try:
             for status, frames, goal, period in stages:
@@ -440,6 +458,8 @@ class Calibrator:
                             return
                         self.body_status = status
                         set_values(self.port, 0, frame)
+                        if repeat:
+                            self.pulses = frame.copy()
                     deadline = wait_for_frame(run, deadline, period)
                 with self.lock:
                     if run.is_set():
@@ -606,20 +626,31 @@ class Calibrator:
         finally:
             motion.close()
 
-    def update_drive(self, payload, *, valid_until=None):
+    def update_drive(self, payload, *, valid_until=None, require_active=True):
         run = self.drive_run
         stopping = payload.get("stop") is True
         if run is None or payload.get("token") != run.token or run.stopping:
-            if stopping:
-                return
+            if stopping or not require_active:
+                return False
+            if run and payload.get("token") == run.token and "超时" in run.stopping:
+                raise RequestError("遥控信号已超时，请重新按住摇杆。")
             raise RequestError("本次遥控已结束，请重新按住摇杆。")
         if stopping:
             run.stopping = "已松开摇杆。"
-            return
+            return True
         now = time.monotonic()
         if now >= run.deadline:
             run.stopping = "遥控信号超时。"
+            if not require_active:
+                return False
             raise RequestError("遥控信号已超时，请重新按住摇杆。")
+
+        sample = payload.get("sample")
+        if sample is not None:
+            if type(sample) is not int or sample < 0:
+                raise RequestError("摇杆采样序号无效。")
+            if sample <= run.last_sample:
+                return True
 
         axes = tuple(payload.get(name) for name in ("x", "y", "turn"))
         if any(type(value) not in (int, float) or not -1 <= value <= 1 for value in axes):
@@ -629,10 +660,13 @@ class Calibrator:
             raise RequestError("请选择平移或原地转向。")
         magnitude = abs(turn) if turn else math.hypot(x, y)
         gain = (min(1.0, magnitude) - 0.12) / (0.88 * magnitude) if magnitude > 0.12 else 0
+        if sample is not None:
+            run.last_sample = sample
         run.axes = (x * gain, y * gain, turn * gain)
         run.deadline = now + run.lease_seconds
         if valid_until is not None:
             run.deadline = min(run.deadline, valid_until)
+        return True
 
     def cancel_drive(self, status):
         if self.drive_run is not None:
@@ -788,33 +822,82 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():
             self.send_json({"error": "请使用控制主机的 IP 地址和 WebUI 端口。"}, 403)
             return
+        if self.path == PROJECT_API or self.path.startswith(PROJECT_API + "/"):
+            self.project_get()
+            return
+        if self.path == "/api/program":
+            self.send_json(self.server.program.status())
+            return
         if self.path == "/api/vision":
             camera, logic = self.server.camera, self.server.logic
             self.send_json({"configured": camera is not None, "camera": camera.snapshot() if camera else None,
-                            **logic.snapshot(), "options": {"events": EVENTS, "conditions": CONDITIONS, "actions": ACTIONS}})
+                            **logic.snapshot()})
             return
         if self.path == "/api/vision/stream":
             self.stream_camera()
             return
         if self.path in ("/api/state", "/api/export"):
             with self.server.calibrator.lock:
-                if self.path == "/api/state":
-                    self.send_json(self.server.calibrator.state())
-                else:
-                    self.send_json(self.server.calibrator.export(), download="servo_calibration.json")
+                export = self.path == "/api/export"
+                data = self.server.calibrator.export() if export else self.server.calibrator.state()
+            self.send_json(data, download="servo_calibration.json" if export else None)
             return
         static_files = {
             "/": ("index.html", "text/html; charset=utf-8"),
             "/app.js": ("app.js", "text/javascript; charset=utf-8"),
             "/joystick.js": ("joystick.js", "text/javascript; charset=utf-8"),
             "/vision.js": ("vision.js", "text/javascript; charset=utf-8"),
+            "/program.js": ("program.js", "text/javascript; charset=utf-8"),
+            "/program_blocks.js": ("program_blocks.js", "text/javascript; charset=utf-8"),
+            "/program_worker.js": ("program_worker.js", "text/javascript; charset=utf-8"),
+            "/program_sandbox.html": ("program_sandbox.html", "text/html; charset=utf-8"),
             "/style.css": ("style.css", "text/css; charset=utf-8"),
         }
+        if self.path.startswith("/blockly/"):
+            asset = (STATIC / self.path[1:]).resolve()
+            vendor = STATIC / "blockly"
+            if asset.is_relative_to(vendor) and asset.is_file():
+                mime = mimetypes.guess_type(asset)[0] or "application/octet-stream"
+                self.send_data(200, asset.read_bytes(), mime)
+                return
         if self.path not in static_files:
             self.send_json({"error": "页面不存在。"}, 404)
             return
         filename, mime = static_files[self.path]
         self.send_data(200, (STATIC / filename).read_bytes(), mime)
+
+    def project_get(self):
+        try:
+            if self.path == PROJECT_API:
+                self.send_json({"projects": self.server.projects.list()})
+                return
+            project_id, _, item = self.path[len(PROJECT_API) + 1:].partition("/")
+            if item and item != "code":
+                raise ProjectError("工程资源不存在。", 404)
+            record = self.server.projects.get(project_id)
+            if item == "code":
+                if record["code"] is None:
+                    raise ProjectError("这个草稿还没有生成 JavaScript。", 404)
+                self.send_data(200, record["code"].encode("utf-8"), "text/plain; charset=utf-8",
+                               download=f"{project_id}.js")
+            else:
+                self.send_json(record)
+        except ProjectError as error:
+            self.send_json({"error": str(error)}, error.status)
+        except (OSError, ValueError, KeyError, TypeError):
+            self.send_json({"error": "板端工程无法读取。"}, 503)
+
+    def project_post(self, payload):
+        project_id = None if self.path == PROJECT_API else self.path[len(PROJECT_API) + 1:]
+        try:
+            result = self.server.projects.save(project_id, payload)
+            self.send_json(result, 201 if project_id is None else 200)
+        except ProjectError as error:
+            self.send_json({"error": str(error)}, error.status)
+        except (ValueError, RecursionError):
+            self.send_json({"error": "工程内容不符合要求。"}, 400)
+        except OSError:
+            self.send_json({"error": "无法写入板端工程目录。"}, 503)
 
     def stream_camera(self):
         camera = self.server.camera
@@ -841,11 +924,7 @@ class Handler(BaseHTTPRequestHandler):
     def vision_post(self, payload):
         logic = self.server.logic
         try:
-            if self.path == "/api/vision/rules":
-                logic.save(payload.get("rules"))
-            elif self.path == "/api/vision/simulate":
-                logic.simulate(payload.get("event"))
-            elif self.path == "/api/vision/arm":
+            if self.path == "/api/vision/arm":
                 self.send_json({"token": logic.arm(payload.get("drive"))})
                 return
             elif self.path == "/api/vision/keepalive":
@@ -876,7 +955,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": str(error)}, 400)
             return
         except OSError:
-            self.send_json({"error": "无法写入规则文件。"}, 503)
+            self.send_json({"error": "无法写入跟随设置。"}, 503)
             return
         self.send_json(logic.snapshot())
 
@@ -884,30 +963,60 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():
             self.send_json({"error": "只接受本 WebUI 页面发出的控制请求。"}, 403)
             return
+        project_request = self.path == PROJECT_API or self.path.startswith(PROJECT_API + "/")
         try:
             length = int(self.headers.get("Content-Length", 0))
-            if not 0 < length <= 4096 or self.headers.get_content_type() != "application/json":
+            limit = REQUEST_LIMIT if project_request else (24576 if self.path.startswith("/api/program/") else 4096)
+            if project_request and length > limit:
+                self.send_json({"error": "工程或代码太大，无法保存。"}, 413)
+                return
+            if not 0 < length <= limit or self.headers.get_content_type() != "application/json":
                 raise ValueError
             payload = json.loads(self.rfile.read(length))
             if not isinstance(payload, dict):
                 raise ValueError
-        except ValueError:
+            if self.path.startswith("/api/program/"):
+                json.dumps(payload, allow_nan=False)
+        except (ValueError, RecursionError):
             self.send_json({"error": "控制请求格式无效。"}, 400)
             return
 
-        if self.path.startswith("/api/vision/"):
-            self.vision_post(payload)
+        if project_request:
+            self.project_post(payload)
             return
-        if self.path == "/api/disconnect" or (self.path == "/api/power" and payload.get("enabled") is False):
-            self.server.logic.disarm("串口断开或 PWM 已关闭。")
+
+        program = self.server.program
+        if self.path.startswith("/api/program/"):
+            try:
+                self.send_json(program.post(self.path.rsplit("/", 1)[1], payload))
+            except program.api_errors as error:
+                self.log_error("%s: %s", self.path, error)
+                self.send_json({"error": str(error)}, 409)
+            return
+
+        emergency = self.path == "/api/disconnect" or (
+            self.path == "/api/power" and payload.get("enabled") is False
+        )
+        if emergency:
+            program.interrupt()
+        with program.lock:
+            if emergency:
+                program.release()
+                self.server.logic.disarm("串口断开或 PWM 已关闭。")
+            if program.token:
+                response = {"error": "Blockly 正在控制机器人，请先停止程序或切回手动。"}, 409
+            elif self.path.startswith("/api/vision/"):
+                self.vision_post(payload)
+                return
+            else:
+                response = self.manual_post(payload, emergency)
+        self.send_json(*response)
+
+    def manual_post(self, payload, can_stop):
         board = self.server.calibrator
         with board.lock:
             response = None
             try:
-                can_stop = (
-                    self.path == "/api/disconnect" or
-                    (self.path == "/api/power" and payload.get("enabled") is False)
-                )
                 if board.body_run is not None and not can_stop:
                     raise RequestError("全身测试正在运行。")
                 if board.drive_run is not None and not can_stop and self.path != "/api/drive":
@@ -946,13 +1055,13 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     raise RequestError("未知操作。")
             except RequestError as error:
-                self.send_json({"error": str(error), "state": board.state()}, 400)
-                return
+                if self.path in ("/api/drive", "/api/drive-start"):
+                    self.log_error("%s: %s", self.path, error)
+                return {"error": str(error), "state": board.state()}, 400
             except (OSError, RuntimeError) as error:
                 board.handle_serial_error(error)
-                self.send_json({"error": board.notice, "state": board.state()}, 503)
-                return
-            self.send_json(board.state() if response is None else response)
+                return {"error": board.notice, "state": board.state()}, 503
+            return (board.state() if response is None else response), 200
 
     def log_message(self, format, *args):
         if len(args) < 2 or str(args[1]) not in ("200", "404"):
@@ -965,7 +1074,8 @@ def main():
     parser.add_argument("--host", default="127.0.0.1", help="监听地址，局域网使用 0.0.0.0")
     parser.add_argument("--allow-host", action="append", default=[], help="允许额外的局域网主机名，可重复")
     parser.add_argument("--draft", type=Path, default=DRAFT, help="舵机校准草稿路径")
-    parser.add_argument("--rules", type=Path, default=ROOT / "build" / "vision-rules.json", help="视觉规则路径")
+    parser.add_argument("--projects", type=Path, default=ROOT / "build" / "blockly-projects", help="板端 Blockly 工程目录")
+    parser.add_argument("--follow-settings", type=Path, default=ROOT / "build" / "vision-rules-follow.json", help="手动视觉跟随设置")
     parser.add_argument("--camera", help="Windows DirectShow 索引或 Ubuntu V4L2 路径/索引")
     parser.add_argument("--camera-width", type=int, default=640)
     parser.add_argument("--camera-height", type=int, default=480)
@@ -981,19 +1091,23 @@ def main():
     signal.signal(signal.SIGTERM, terminate)
     with ThreadingHTTPServer((args.host, args.port), Handler) as server:
         server.allowed_hosts = args.allow_host
+        server.projects = ProjectLibrary(args.projects, ROOT / "rk3568" / "examples")
         server.calibrator = Calibrator(config, args.draft)
-        server.logic = ServoLogic(server.calibrator, args.rules, RequestError)
+        server.logic = ServoLogic(server.calibrator, args.follow_settings, RequestError)
         server.camera = None
         if args.camera is not None:
             server.camera = Camera(args.camera, args.camera_width, args.camera_height, args.camera_fps,
                                    args.models, server.logic.observe)
             server.camera.start()
+        server.program = ProgramControl(server.calibrator, server.logic, server.camera, RequestError,
+                                        CameraConfigurationError)
         print(f"Servo 2040 WebUI 监听 {args.host}:{server.server_port}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
         finally:
+            server.program.close()
             if server.camera:
                 server.camera.close()
             server.logic.close()

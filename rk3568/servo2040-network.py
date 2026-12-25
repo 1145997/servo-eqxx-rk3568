@@ -89,7 +89,7 @@ class NetworkManager:
                            "type": "802-11-wireless", "interface-name": iface, "autoconnect": not ap},
             "802-11-wireless": {"ssid": dbus.ByteArray(ssid.encode()), "mode": "ap" if ap else "infrastructure"},
             "ipv4": {"method": "shared" if ap else "auto"},
-            "ipv6": {"method": "ignore" if ap else "auto"},
+            "ipv6": {"method": "disabled" if ap else "auto"},
         }
         if ap:
             profile["802-11-wireless"].update(band="bg", channel=dbus.UInt32(6))
@@ -101,8 +101,6 @@ class NetworkManager:
             profile["802-11-wireless"]["hidden"] = hidden
         if password:
             profile["802-11-wireless-security"] = {"key-mgmt": "wpa-psk", "psk": password}
-            if ap:
-                profile["802-11-wireless-security"]["proto"] = dbus.Array(["rsn"], signature="s")
         values = dbus.Dictionary({key: dbus.Dictionary(value, signature="sv") for key, value in profile.items()},
                                  signature="sa{sv}")
         try:
@@ -132,7 +130,21 @@ class NetworkManager:
     def station_up(self, uuid):
         command("nmcli", "-w", "18", "connection", "up", "uuid", uuid, "ifname", self.station, timeout=20)
 
-    def ap_up(self, iface, ssid, key):
+    def ap_filter(self, iface, enabled):
+        # NetworkManager's shared mode provides DHCP. Keep the open AP local to the board.
+        for direction in ("-i", "-o"):
+            prefix = ("iptables", "-w", "3", "-t", "mangle")
+            rule = ("FORWARD", direction, iface, "-m", "comment", "--comment", "Servo2040 local AP", "-j", "DROP")
+            try:
+                command(*prefix, "-C", *rule)
+            except NetworkError:
+                if enabled:
+                    command(*prefix, "-I", *rule)
+            else:
+                if not enabled:
+                    command(*prefix, "-D", *rule)
+
+    def ap_up(self, iface, ssid):
         uuid = self.ap_uuid(iface)
         created = False
         try:
@@ -142,9 +154,12 @@ class NetworkManager:
                     command("iw", "phy", phy, "interface", "add", iface, "type", "__ap")
                     created = True
                 command("nmcli", "device", "set", iface, "managed", "yes")
-            self.save(uuid, iface, ssid, key, ap=True)
+            self.save(uuid, iface, ssid, "", ap=True)
+            self.ap_filter(iface, True)
             command("nmcli", "-w", "12", "connection", "up", "uuid", uuid, "ifname", iface, timeout=14)
         except (NetworkError, OSError):
+            with suppress(NetworkError):
+                self.ap_filter(iface, False)
             if created:
                 with suppress(NetworkError):
                     command("iw", "dev", iface, "del")
@@ -152,9 +167,18 @@ class NetworkManager:
 
     def ap_down(self, iface):
         command("nmcli", "-w", "6", "connection", "down", "uuid", self.ap_uuid(iface), timeout=8)
+        self.ap_filter(iface, False)
         if iface != self.station:
             with suppress(NetworkError):
                 command("iw", "dev", iface, "del")
+
+    def ensure_open_ap(self, iface, ssid):
+        self.ap_filter(iface, True)
+        key_mgmt = command("nmcli", "-g", "802-11-wireless-security.key-mgmt", "connection", "show",
+                           "uuid", self.ap_uuid(iface)).strip()
+        if key_mgmt not in ("", "--"):
+            self.ap_down(iface)
+            self.ap_up(iface, ssid)
 
     @staticmethod
     def ap_uuid(iface):
@@ -187,6 +211,7 @@ class Provisioner:
         self.retry_at = 0
         self.disconnected_at = time.monotonic()
         self.connected_at = None
+        self.checked_ap = None
         self.detail = ""
 
     def snapshot(self):
@@ -195,14 +220,25 @@ class Provisioner:
 
     def submit(self, payload):
         key = payload.get("key")
-        if not isinstance(key, str) or not secrets.compare_digest(key.encode(), self.key.encode()):
+        trusted = payload.get("from_ap") is True or (
+            isinstance(key, str) and secrets.compare_digest(key.encode(), self.key.encode())
+        )
+        if not trusted:
             raise NetworkError("配网密钥不正确。")
-        wifi = parse_wifi(payload)
+        return self.enqueue("configure", parse_wifi(payload))
+
+    def submit_hotspot(self, payload):
+        manual = payload.get("manual")
+        if type(manual) is not bool:
+            raise NetworkError("请选择开启热点或恢复自动模式。")
+        return self.enqueue("hotspot", manual)
+
+    def enqueue(self, action, value):
         with self.lock:
             if self.pending:
                 raise NetworkError("正在应用上一项配网设置。")
             try:
-                self.jobs.put_nowait(wifi)
+                self.jobs.put_nowait((action, value))
             except Full as error:
                 raise NetworkError("正在应用上一项配网设置。") from error
             self.pending = True
@@ -218,10 +254,10 @@ class Provisioner:
 
     def start_hotspot(self, allow_primary):
         try:
-            self.backend.ap_up(AP_INTERFACE, self.ap_ssid, self.key)
+            self.backend.ap_up(AP_INTERFACE, self.ap_ssid)
         except (NetworkError, OSError):
             if allow_primary:
-                self.backend.ap_up(self.station, self.ap_ssid, self.key)
+                self.backend.ap_up(self.station, self.ap_ssid)
 
     def attempt(self, uuid):
         self.retry_at = time.monotonic() + RETRY_SECONDS
@@ -240,12 +276,14 @@ class Provisioner:
             current, address, hotspot = self.links()
             uuid = self.config.get("uuid") or str(uuid4())
             self.backend.save(uuid, self.station, ssid, password, hidden)
-            self.config = {"uuid": uuid, "ssid": ssid}
+            self.config.update(uuid=uuid, ssid=ssid)
             write_file(self.state, json.dumps(self.config, ensure_ascii=False) + "\n")
             self.connected_at = None
             self.disconnected_at = time.monotonic() - BOOT_GRACE
             if not hotspot and current and address:
                 self.start_hotspot(allow_primary=False)
+            elif hotspot == self.station:
+                self.backend.ap_down(hotspot)
             self.attempt(uuid)
         except (NetworkError, OSError) as error:
             self.detail = str(error)
@@ -254,15 +292,43 @@ class Provisioner:
                 self.status.update(detail=self.detail, preferred_ssid=self.config.get("ssid"))
                 self.pending = False
 
+    def apply_hotspot(self, manual):
+        try:
+            current, address, hotspot = self.links()
+            if manual and current and address:
+                self.config["resume_uuid"] = current
+            self.config["manual_ap"] = manual
+            write_file(self.state, json.dumps(self.config, ensure_ascii=False) + "\n")
+            self.connected_at = None
+            if not manual and hotspot == self.station:
+                uuid = self.config.get("uuid") or self.config.get("resume_uuid")
+                if uuid:
+                    time.sleep(0.8)
+                    self.backend.ap_down(hotspot)
+                    self.disconnected_at = time.monotonic() - BOOT_GRACE
+                    self.attempt(uuid)
+        except (NetworkError, OSError) as error:
+            self.detail = str(error)
+        finally:
+            with self.lock:
+                self.pending = False
+
     def tick(self, now):
         current, address, hotspot = self.links()
+        manual = self.config.get("manual_ap", False)
+        if manual and not hotspot:
+            self.start_hotspot(allow_primary=True)
+            current, address, hotspot = self.links()
+        if hotspot and hotspot != self.checked_ap:
+            self.backend.ensure_open_ap(hotspot, self.ap_ssid)
+        self.checked_ap = hotspot
         preferred = self.config.get("uuid")
         ready = address and (not preferred or current == preferred)
         if ready:
             self.disconnected_at = now
             if self.connected_at is None:
                 self.connected_at = now
-            if hotspot and now - self.connected_at >= AP_GRACE:
+            if hotspot and not manual and now - self.connected_at >= AP_GRACE:
                 self.backend.ap_down(hotspot)
                 hotspot = None
             self.detail = ""
@@ -280,6 +346,7 @@ class Provisioner:
             self.status = {"available": True, "connected": connected, "ready": bool(ready), "detail": self.detail,
                            "preferred_ssid": self.config.get("ssid"), "hotspot_ssid": self.ap_ssid,
                            "hotspot_address": AP_ADDRESS, "hotspot_active": bool(hotspot),
+                           "hotspot_manual": manual,
                            "concurrent_hotspot": hotspot == AP_INTERFACE}
 
     def run(self):
@@ -290,10 +357,13 @@ class Provisioner:
                 with self.lock:
                     self.status.update(available=True, detail="无线状态暂不可读取，正在重试。")
             try:
-                wifi = self.jobs.get(timeout=3)
+                action, value = self.jobs.get(timeout=3)
             except Empty:
                 continue
-            self.apply(*wifi)
+            if action == "hotspot":
+                self.apply_hotspot(value)
+            else:
+                self.apply(*value)
 
 
 class Handler(socketserver.StreamRequestHandler):
@@ -312,6 +382,8 @@ class Handler(socketserver.StreamRequestHandler):
                 response = {"networks": service.backend.scan()}
             elif action == "configure":
                 response = service.submit(packet)
+            elif action == "hotspot":
+                response = service.submit_hotspot(packet)
             else:
                 raise NetworkError("未知的配网操作。")
         except (NetworkError, ValueError, OSError) as error:

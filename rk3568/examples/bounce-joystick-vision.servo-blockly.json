@@ -1,0 +1,42 @@
+{
+  "format": "servo-blockly",
+  "version": 1,
+  "name": "连续待机律动 · 摇杆 · 视觉跟随",
+  "workspace": {
+    "blocks": {
+      "languageVersion": 0,
+      "blocks": [
+        {
+          "type": "robot_start",
+          "x": 45,
+          "y": 42,
+          "inputs": {
+            "DO": {
+              "block": {
+                "type": "robot_idle_behavior",
+                "inputs": {
+                  "ARG0": {
+                    "shadow": {
+                      "type": "text",
+                      "fields": {
+                        "TEXT": "bounce"
+                      }
+                    }
+                  },
+                  "ARG1": {
+                    "shadow": {
+                      "type": "logic_boolean",
+                      "fields": {
+                        "BOOL": "TRUE"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

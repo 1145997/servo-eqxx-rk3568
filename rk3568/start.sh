@@ -25,4 +25,4 @@ exec "$python" "$root/tools/servo2040_web.py" \
     --host "${BIND_HOST:-0.0.0.0}" --port "${WEB_PORT:-8765}" \
     --camera "$camera" --camera-width 640 --camera-height 480 --camera-fps 30 \
     --draft "${SERVO_DRAFT:-$root/build/servo-calibration-draft.json}" \
-    --rules "${VISION_RULES:-$root/build/vision-rules.json}" "$@"
+    --follow-settings "${FOLLOW_SETTINGS:-$root/build/vision-rules-follow.json}" "$@"

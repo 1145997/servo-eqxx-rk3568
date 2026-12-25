@@ -1,4 +1,4 @@
-"""Low-code rules and leased access to the existing servo controller."""
+"""Manual and programmed camera following with a motion lease."""
 
 from collections import deque
 from dataclasses import asdict, dataclass
@@ -8,12 +8,9 @@ from threading import Event, RLock, Thread
 import time
 from uuid import uuid4
 
-from servo2040_vision import CAMERA_MODES, FRAME_TIMEOUT, GESTURES, TARGET_LOST_FRAMES, TARGET_LOST_SECONDS
+from servo2040_vision import CAMERA_MODES, FRAME_TIMEOUT, TARGET_LOST_FRAMES, TARGET_LOST_SECONDS
 
 
-EVENTS = ("target_enter", "target_lost", *GESTURES)
-CONDITIONS = ("any", "target", "no_target", "left", "center", "right")
-ACTIONS = ("log", "follow", "stop", "pose")
 LEASE_SECONDS = 2.5
 MAX_HAND_SIZE = 0.29
 DEFAULT_HAND_SIZE_PERCENT = 20
@@ -75,46 +72,20 @@ def follow_step(target, reference_size, previous, strategy):
     return FollowCommand(status=f"正在保持距离，等待{label}移远或移向侧边。")
 
 
-def validate_rules(rules, poses):
-    if not isinstance(rules, list) or len(rules) > 12:
-        raise LogicError("最多保存 12 条规则。")
-    result = []
-    for rule in rules:
-        if not isinstance(rule, dict):
-            raise LogicError("规则格式无效。")
-        event, condition, action, cooldown = (rule.get(k) for k in ("event", "condition", "action", "cooldown"))
-        pose = rule.get("pose")
-        if (event not in EVENTS or condition not in CONDITIONS or action not in ACTIONS
-                or type(cooldown) not in (int, float) or not 0.5 <= cooldown <= 60
-                or (action == "pose" and (not isinstance(pose, str) or pose not in poses))):
-            raise LogicError("请检查触发、条件、动作和冷却时间（0.5–60 秒）。")
-        result.append({"event": event, "condition": condition, "action": action, "cooldown": cooldown,
-                       "pose": pose if action == "pose" else None})
-    return result
-
-
 class ServoLogic:
-    def __init__(self, board, draft, board_request_error):
-        self.board, self.draft, self.board_request_error = board, draft, board_request_error
-        self.poses = {key: info["label"] for key, (info, _) in board.body_library[3].items()
-                      if key in ("stand", "race", "offroad", "sit")}
+    def __init__(self, board, settings_path, board_request_error):
+        self.board, self.board_request_error = board, board_request_error
         self.lock = RLock()
-        self.events = deque(maxlen=20)
-        self.rules = []
-        if draft.is_file():
-            try:
-                self.rules = validate_rules(json.loads(draft.read_text(encoding="utf-8")), self.poses)
-            except (OSError, ValueError, LogicError):
-                self.log("系统", "规则文件无法读取。")
-        self.fired = {}
-        self.settings_path = draft.with_name(f"{draft.stem}-follow.json")
+        self.events = deque(maxlen=128)
+        self.event_id = 0
+        self.settings_path = settings_path
         self.strategy, self.hand_size_percent = "align", DEFAULT_HAND_SIZE_PERCENT
         if self.settings_path.is_file():
             try:
                 self.strategy, self.hand_size_percent = follow_settings(json.loads(self.settings_path.read_text(encoding="utf-8")))
             except (OSError, ValueError, LogicError):
-                self.log("系统", "跟随参数无法读取，已使用默认值。")
-        self.lease = self.drive_token = self.body_run = None
+                print("跟随参数无法读取，已使用默认值。", flush=True)
+        self.lease = self.drive_token = None
         self.expires = self.last_frame = 0.0
         self.follow = self.follow_has_target = False
         self.follow_command = FollowCommand()
@@ -153,14 +124,11 @@ class ServoLogic:
         self.watchdog.join(timeout=1)
         self.disarm()
 
-    def log(self, event, message):
-        self.events.appendleft({"time": time.strftime("%H:%M:%S"), "event": event, "message": message})
-
     def snapshot(self):
         with self.lock:
             start_issue = self.camera_issue()
-            return {"rules": self.rules, "events": list(self.events), "armed": self.lease is not None,
-                    "following": self.follow, "poses": self.poses, "follow_status": self.follow_status,
+            return {"armed": self.lease is not None, "following": self.follow,
+                    "follow_status": self.follow_status,
                     "follow_has_target": self.follow_has_target,
                     "follow_ready": not start_issue, "follow_can_capture": not self.distance_issue(),
                     "follow_start_issue": start_issue,
@@ -184,16 +152,6 @@ class ServoLogic:
             temp.replace(self.settings_path)
             self.strategy, self.hand_size_percent = strategy, hand_size
 
-    def save(self, raw):
-        rules = validate_rules(raw, self.poses)
-        with self.lock:
-            self.draft.parent.mkdir(parents=True, exist_ok=True)
-            temp = self.draft.with_suffix(".tmp")
-            temp.write_text(json.dumps(rules, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            temp.replace(self.draft)
-            self.rules = rules
-            self.fired.clear()
-
     def arm(self, drive=None):
         with self.lock:
             now = time.monotonic()
@@ -210,7 +168,6 @@ class ServoLogic:
                 self.lease_drive = self.board.drive_options(drive) if drive is not None else None
             self.lease, self.expires = uuid4().hex, now + LEASE_SECONDS
             self.follow_status = "已授权，可以开始跟随。"
-            self.log("系统", "已允许视觉规则控制机器人。")
             return self.lease
 
     def keepalive(self, token, drive=None):
@@ -230,8 +187,6 @@ class ServoLogic:
 
     def disarm(self, reason=None):
         with self.lock:
-            if reason and self.lease:
-                self.log("系统", reason)
             self.lease = None
             self.lease_drive = None
             self.stop_motion(reason)
@@ -243,9 +198,6 @@ class ServoLogic:
         self.active_strategy = self.active_hand_size = self.follow_drive = None
         with self.board.lock:
             self.release_drive()
-            if self.body_run is not None and self.board.body_run is self.body_run:
-                self.board.cancel_body_test("视觉规则已停止动作。")
-        self.body_run = None
 
     def release_drive(self):
         if self.drive_token:
@@ -323,61 +275,9 @@ class ServoLogic:
             self.follow = True
             self.follow_status = f"正在等待{TARGET_LABELS[self.mode]}。"
 
-    def apply(self, action, pose):
-        if action == "log":
-            return "已记录。"
-        if not self.lease or time.monotonic() >= self.expires:
-            return "仅预览，视觉动作未授权。"
-        if action == "stop":
-            self.stop_motion()
-            return "已停止视觉动作。"
-        if action == "follow":
-            self.begin_follow()
-            return "已开启目标跟随。"
-        with self.board.lock:
-            if self.board.drive_run or self.board.body_run or self.follow:
-                raise LogicError("正在遥控、跟随或执行姿态。")
-            self.board.start_body_test(pose)
-            self.body_run = self.board.body_run
-        return f"开始执行 {self.poses[pose]}。"
-
-    def dispatch(self, event, now, simulate=False):
-        x = self.target["x"] if self.target else None
-        side = "no_target" if x is None else self.side(x)
-        active = ("any", side, "target") if x is not None else ("any", side)
-        matched = 0
-        for index, rule in enumerate(self.rules):
-            if rule["event"] != event or rule["condition"] not in active:
-                continue
-            if not simulate and now - self.fired.get(index, -math.inf) < rule["cooldown"]:
-                continue
-            matched += 1
-            try:
-                if simulate:
-                    message = f"模拟命中规则 {index + 1} · {rule['action']}"
-                else:
-                    self.fired[index] = now
-                    message = self.apply(rule["action"], rule["pose"])
-            except (LogicError, self.board_request_error) as error:
-                message = str(error)
-            except (OSError, RuntimeError) as error:
-                with self.board.lock:
-                    self.board.handle_serial_error(error)
-                self.disarm()
-                message = "串口异常，视觉动作已停止。"
-            self.log(event, message)
-        if simulate and not matched:
-            self.log(event, "模拟事件未命中规则。")
-
-    @staticmethod
-    def side(x):
-        return "left" if x < 0.38 else "right" if x > 0.62 else "center"
-
-    def simulate(self, event):
-        if event not in EVENTS:
-            raise LogicError("未知事件。")
-        with self.lock:
-            self.dispatch(event, time.monotonic(), simulate=True)
+    def publish(self, name, data):
+        self.event_id += 1
+        self.events.append((self.event_id, name, data))
 
     def observe(self, target, gesture, mode, online=True, *, offline_reason=None):
         now = time.monotonic()
@@ -387,6 +287,8 @@ class ServoLogic:
             if reason:
                 self.disarm(reason)
             if self.mode != mode or not online:
+                if self.target is not None:
+                    self.publish("vision.lost", None)
                 self.mode, self.target, self.last_target = mode, None, 0.0
                 self.target_misses = 0
                 self.gesture = self.stable_gesture = None
@@ -407,7 +309,7 @@ class ServoLogic:
                     self.reference = None
                     self.recorded_reference = False
                 if not visible:
-                    self.dispatch("target_enter", now)
+                    self.publish("vision.target", target)
             elif visible:
                 self.target_misses += 1
                 if self.target_misses >= TARGET_LOST_FRAMES or now - self.last_target >= TARGET_LOST_SECONDS:
@@ -416,14 +318,14 @@ class ServoLogic:
                     if self.follow:
                         with self.board.lock:
                             self.release_drive()
-                    self.dispatch("target_lost", now)
+                    self.publish("vision.lost", None)
             name = gesture["name"] if gesture else None
             if name != self.gesture:
                 self.gesture, self.gesture_since = name, now
             if name != self.stable_gesture and now - self.gesture_since >= 0.25:
                 self.stable_gesture = name
                 if name:
-                    self.dispatch(name, now)
+                    self.publish("vision.gesture", gesture)
             if self.follow:
                 self.update_follow(target, issue, now)
 
@@ -476,10 +378,10 @@ class ServoLogic:
             if not self.board.drive_run:
                 self.drive_token = self.board.start_drive(**self.follow_drive, lease_seconds=FRAME_TIMEOUT)
             payload = {"token": self.drive_token, "x": command.x, "y": command.y, "turn": command.turn}
-            if valid_until is None:
-                self.board.update_drive(payload)
-            else:
-                self.board.update_drive(payload, valid_until=valid_until)
+            if not self.board.update_drive(payload, valid_until=valid_until, require_active=False):
+                self.release_drive()
+                self.follow_status = "遥控短时超时，等待落脚后继续跟随。"
+                return
             self.follow_command = command
             self.follow_status = command.status
         except self.board_request_error as error:

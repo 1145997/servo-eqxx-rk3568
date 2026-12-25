@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; worker-src blob:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>程序运行环境</title>
+<script>
+"use strict";
+let worker;
+self.addEventListener("message", ({source, origin, data}) => {
+  if (source !== parent || !data || typeof data !== "object") return;
+  if (data.kind === "boot" && !worker) {
+    const path = URL.createObjectURL(new Blob([data.source], {type:"text/javascript"}));
+    worker = new Worker(path);
+    worker.onmessage = event => parent.postMessage(event.data, origin);
+    worker.onerror = event => parent.postMessage({kind:"error", message:event.message || "运行环境异常。"}, origin);
+    worker.postMessage(data.run);
+    return;
+  }
+  if (worker) worker.postMessage(data);
+});
+</script>
+</html>

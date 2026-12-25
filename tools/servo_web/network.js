@@ -10,6 +10,7 @@
   let submitting = false;
   let waiting = false;
   let refreshRunning = false;
+  let manualAp = false;
 
   async function request(path, options) {
     const response = await fetch(path, {...options, cache: "no-store", signal: AbortSignal.timeout(6500)});
@@ -28,7 +29,14 @@
       get("network-current").textContent = state.connected ? `${state.connected.ssid} · ${state.connected.address}` : "等待连接";
       get("network-preferred").textContent = state.preferred_ssid || "使用系统已保存的网络";
       get("network-hotspot").textContent = state.hotspot_ssid
-        ? `${state.hotspot_ssid} · ${state.hotspot_active ? state.hotspot_address : "待命"}` : "—";
+        ? `${state.hotspot_ssid} · ${state.hotspot_active ? `${state.hotspot_address} · 无密码` : "待命"}` : "—";
+      manualAp = Boolean(state.hotspot_manual);
+      get("network-ap-toggle").textContent = manualAp ? "恢复自动模式" : "开启 AP";
+      get("network-ap-toggle").disabled = submitting || Boolean(state.pending);
+      const needsKey = state.setup_key_required !== false;
+      get("network-key-label").hidden = !needsKey;
+      form.elements.key.required = needsKey;
+      form.elements.key.disabled = !needsKey;
       get("network-detail").textContent = state.detail || (state.hotspot_active
         ? `连接热点后，可从 ${state.hotspot_address}:8765 打开控制台。` : "");
       get("network-submit").disabled = submitting || Boolean(state.pending);
@@ -43,6 +51,24 @@
       refreshRunning = false;
     }
   }
+
+  get("network-ap-toggle").addEventListener("click", async event => {
+    if (submitting) return;
+    const button = event.currentTarget;
+    const manual = !manualAp;
+    submitting = true;
+    button.disabled = true;
+    try {
+      await request("/api/hotspot", {method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({manual})});
+      get("network-result").textContent = manual ? "正在开启开放热点。" : "正在恢复自动模式。";
+    } catch (error) {
+      get("network-result").textContent = error.message;
+    } finally {
+      submitting = false;
+      refresh();
+    }
+  });
 
   get("network-scan").addEventListener("click", async event => {
     const button = event.currentTarget;
@@ -62,7 +88,7 @@
     event.preventDefault();
     if (submitting) return;
     const values = new FormData(form);
-    const body = {ssid: values.get("ssid"), password: values.get("password"), key: values.get("key"),
+    const body = {ssid: values.get("ssid"), password: values.get("password"), key: values.get("key") || "",
       hidden: values.has("hidden")};
     submitting = true;
     const button = get("network-submit");
